@@ -1,0 +1,42 @@
+# ---- dependencies / build ----
+node_modules/
+.next/
+out/
+dist/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+
+# ---- secrets ----
+.env
+.env.*
+!.env.example
+
+# ---- AI-assistant workspace (LOCAL ONLY — never push) ----
+AGENTS.md
+opencode.json
+MASTER_PLAN.md
+.opencode/
+docs/
+context/
+logs/
+samples/
+
+# ---- tests (LOCAL ONLY — never push) ----
+tests/
+e2e/
+__tests__/
+**/__tests__/
+*.test.ts
+*.test.tsx
+*.spec.ts
+*.spec.tsx
+vitest.config.*
+playwright.config.*
+playwright-report/
+test-results/
+
+# ---- misc ----
+*.log
+.DS_Store
+.vercel
