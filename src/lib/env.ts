@@ -1,6 +1,21 @@
 import { z } from "zod";
 
 /**
+ * Treat empty environment values as absent. `.env` files commonly contain
+ * `LLM_MODEL=` placeholders, which must not fail `.min(1)` validation.
+ */
+const optionalString = z.preprocess(
+  (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+  z.string().min(1).optional(),
+);
+
+/** Same empty-as-absent rule, but a present value must be a real URL. */
+const optionalUrl = z.preprocess(
+  (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+  z.string().url().optional(),
+);
+
+/**
  * Server-side environment contract.
  *
  * Validation is lazy on purpose: `next build` must be able to compile the app
@@ -11,14 +26,14 @@ const envSchema = z
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
 
     // --- Database ---------------------------------------------------------
-    DATABASE_URL: z.string().url().optional(),
-    DATABASE_URL_UNPOOLED: z.string().url().optional(),
+    DATABASE_URL: optionalUrl,
+    DATABASE_URL_UNPOOLED: optionalUrl,
 
     // --- LLM --------------------------------------------------------------
     LLM_PROVIDER: z.enum(["openai-compatible", "mock"]).default("openai-compatible"),
     LLM_BASE_URL: z.string().url().default("https://openrouter.ai/api/v1"),
-    LLM_API_KEY: z.string().min(1).optional(),
-    LLM_MODEL: z.string().min(1).optional(),
+    LLM_API_KEY: optionalString,
+    LLM_MODEL: optionalString,
     LLM_CONCURRENCY: z.coerce.number().int().min(1).max(20).default(6),
     LLM_COMPANY_BATCH_SIZE: z.coerce.number().int().min(1).max(100).default(20),
     LLM_TITLE_BATCH_SIZE: z.coerce.number().int().min(1).max(200).default(40),

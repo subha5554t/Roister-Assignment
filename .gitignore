@@ -35,6 +35,7 @@ vitest.config.*
 playwright.config.*
 playwright-report/
 test-results/
+.playwright-mcp/
 
 # ---- misc ----
 *.log
