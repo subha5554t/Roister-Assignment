@@ -9,7 +9,6 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { FitBadge } from "@/components/fit-badge";
 import { StatusBadge } from "@/components/status-badge";
 import { PipelineTicker } from "@/components/pipeline-ticker";
-import ProcessingStepper from "@/components/processing-stepper";
 import { isRunningStatus, type CampaignStatus } from "@/lib/campaign-status";
 import { formatNumber } from "@/lib/format";
 
@@ -59,8 +58,6 @@ type CampaignMeta = {
   totalRows: number;
   stats: { imported?: number; qualified?: number };
 };
-
-const STEPS = ["Import", "Clean", "Company Fit", "Title Fit", "Finalize"];
 
 async function fetchLeads(
   id: string,
@@ -174,8 +171,6 @@ export default function LeadsPage({ params }: { params: Promise<{ id: string }> 
         <h1 className="text-2xl font-semibold tracking-tight">Leads</h1>
         {meta ? <StatusBadge status={meta.status} /> : null}
       </div>
-
-      <ProcessingStepper steps={STEPS} currentStep={meta?.stage ?? "import"} />
 
       {leadsQuery.isError ? (
         <p className="rounded-lg border border-danger bg-danger/40 px-4 py-3 text-sm" role="alert">

@@ -207,10 +207,10 @@ export function CreateCampaignForm() {
               <span className="flex items-center gap-2 font-medium">
                 <Loader2 className="size-4 animate-spin" aria-hidden="true" />
                 {phase === "creating"
-                  ? "Creating campaignâ€¦"
+                  ? "Creating campaign…"
                   : phase === "starting"
-                    ? "Starting qualificationâ€¦"
-                    : "Importing leadsâ€¦"}
+                    ? "Starting qualification…"
+                    : "Importing leads…"}
               </span>
               {progress ? (
                 <span className="tabular-nums text-muted-foreground">

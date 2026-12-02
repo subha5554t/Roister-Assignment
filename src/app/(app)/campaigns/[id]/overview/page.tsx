@@ -53,8 +53,6 @@ type OverviewResponse = {
   };
 };
 
-const STEPS = ["Import", "Clean", "Company Fit", "Title Fit", "Finalize"];
-
 async function fetchOverview(id: string): Promise<OverviewResponse> {
   const response = await fetch(`/api/campaigns/${id}/overview`, { cache: "no-store" });
   if (!response.ok) throw new Error("Could not load the campaign overview.");
@@ -141,7 +139,10 @@ export default function OverviewPage({ params }: { params: Promise<{ id: string 
         </p>
       ) : null}
 
-      <ProcessingStepper steps={STEPS} currentStep={state?.stage ?? "import"} />
+      <ProcessingStepper
+        currentStep={state?.stage ?? "import"}
+        failed={state?.status === "failed"}
+      />
 
       {running ? (
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
