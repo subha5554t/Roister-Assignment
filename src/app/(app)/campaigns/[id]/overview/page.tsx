@@ -30,6 +30,13 @@ type OverviewStats = {
   qualified?: number;
 };
 
+type PromptUsed = {
+  kind: "company" | "title";
+  version: number;
+  source: "generated" | "edited";
+  content: string;
+};
+
 type OverviewResponse = {
   campaign: {
     id: string;
@@ -39,6 +46,10 @@ type OverviewResponse = {
     totalRows: number;
     stats: OverviewStats;
     lastError?: string | null;
+  };
+  promptsUsed: {
+    company: PromptUsed | null;
+    title: PromptUsed | null;
   };
 };
 
@@ -90,6 +101,11 @@ export default function OverviewPage({ params }: { params: Promise<{ id: string 
 
   const stats = state?.stats ?? {};
   const imported = stats.imported ?? state?.totalRows ?? 0;
+
+  const promptsUsed = [
+    overviewQuery.data?.promptsUsed.company,
+    overviewQuery.data?.promptsUsed.title,
+  ].filter((entry): entry is PromptUsed => Boolean(entry));
 
   return (
     <div className="space-y-6">
@@ -154,6 +170,26 @@ export default function OverviewPage({ params }: { params: Promise<{ id: string 
         <StatCard label="Company errors" value={stats.company_errors ?? 0} />
         <StatCard label="Title errors" value={stats.title_errors ?? 0} />
       </div>
+
+      {/* The prompt versions that produced this list (master plan section 4). */}
+      {promptsUsed.length > 0 ? (
+        <section className="rounded-lg border bg-card">
+          <h2 className="border-b px-4 py-3 text-sm font-semibold">Prompts used</h2>
+          <div className="space-y-2 p-4">
+            {promptsUsed.map((entry) => (
+              <details key={entry.kind} className="text-xs">
+                <summary className="cursor-pointer text-muted-foreground">
+                  {entry.kind === "company" ? "Company-fit" : "Title-fit"} prompt · v{entry.version} ·{" "}
+                  {entry.source}
+                </summary>
+                <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap rounded-md bg-muted/40 p-3 text-xs leading-relaxed text-muted-foreground">
+                  {entry.content}
+                </pre>
+              </details>
+            ))}
+          </div>
+        </section>
+      ) : null}
 
       <div className="flex flex-wrap gap-2">
         <Button asChild variant="outline" size="sm">

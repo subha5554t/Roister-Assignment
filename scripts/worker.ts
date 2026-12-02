@@ -11,6 +11,9 @@
  * - a reachable Postgres (local Docker container or Neon)
  * - LLM_PROVIDER=mock so the test costs nothing
  */
+// Next.js loads .env automatically; a standalone script has to do it itself,
+// otherwise the script starts with an empty environment.
+import "dotenv/config";
 import { sql } from "drizzle-orm";
 import { closeDb, getDb } from "@/server/db/client";
 import { campaigns, leads } from "@/server/db/schema";

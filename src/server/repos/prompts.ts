@@ -1,5 +1,5 @@
-import { eq, sql, and } from "drizzle-orm";
-import { prompts, type Prompt } from "@/server/db/schema";
+import { eq, sql, and, desc } from "drizzle-orm";
+import { campaigns, prompts, type Prompt } from "@/server/db/schema";
 import type { Database } from "@/server/repos/campaigns";
 
 export type { Prompt };
@@ -85,6 +85,55 @@ export async function nextPromptVersion(
   const [row] = maxVersionRow;
   const newVersion = row ? Number(row.maxVersion) + 1 : 1;
   return newVersion;
+}
+
+/**
+ * Create a new prompt version.
+ *
+ * The version number is allocated inside a transaction that first locks the
+ * campaign row. Two concurrent saves for the same campaign therefore queue
+ * behind that lock: the second one gets the next version instead of silently
+ * overwriting the first one's content.
+ */
+export async function createPromptVersion(
+  db: Database,
+  input: {
+    campaignId: string;
+    kind: "company" | "title";
+    content: string;
+    source: "generated" | "edited";
+  },
+): Promise<Prompt> {
+  return await db.transaction(async (tx) => {
+    // Lock the campaign row for this transaction.
+    await tx.execute(
+      sql`SELECT id FROM ${campaigns} WHERE id = ${input.campaignId} FOR UPDATE`,
+    );
+
+    const [latest] = await tx
+      .select({ version: prompts.version })
+      .from(prompts)
+      .where(
+        and(eq(prompts.campaignId, input.campaignId), eq(prompts.kind, input.kind)),
+      )
+      .orderBy(desc(prompts.version))
+      .limit(1);
+
+    const version = (latest?.version ?? 0) + 1;
+
+    const [row] = await tx
+      .insert(prompts)
+      .values({
+        campaignId: input.campaignId,
+        kind: input.kind,
+        version,
+        content: input.content,
+        source: input.source,
+      })
+      .returning();
+
+    return row;
+  });
 }
 
 /** Record a batch of generated prompts for a campaign.

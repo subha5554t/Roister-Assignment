@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { and, desc, eq } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import { jsonNoStore, notFoundError, serverError, validationError } from "@/lib/http";
 import { getDb } from "@/server/db/client";
 import { getCampaign } from "@/server/repos/campaigns";
+import { createPromptVersion } from "@/server/repos/prompts";
 import { prompts } from "@/server/db/schema";
 import { buildLLMClient } from "@/server/llm/client";
 import { generatePrompts } from "@/server/llm/prompt-templates";
@@ -58,18 +59,28 @@ export async function GET(
       .where(eq(prompts.campaignId, id))
       .orderBy(desc(prompts.version));
 
-    return jsonNoStore({ campaignId: id, prompts: rows });
+    // The versions the campaign is actually scored with. A prompt that was
+    // edited or regenerated is stored but not in use until the campaign is
+    // re-run with it.
+    return jsonNoStore({
+      campaignId: id,
+      prompts: rows,
+      inUse: {
+        company: campaign.companyPromptVersion ?? null,
+        title: campaign.titlePromptVersion ?? null,
+      },
+    });
   } catch (error) {
     return serverError("Failed to load prompts", error);
   }
 }
 
 /**
- * Regenerate the prompts from the ICP and store the requested kind as a new
- * version.
+ * Regenerate the prompts from the ICP.
  *
  * The generator always produces both prompts in one call, so the two kinds
- * always describe the same ICP.
+ * always describe the same ICP. Both are stored as new versions; the campaign
+ * keeps using the versions it was scored with until it is re-run.
  */
 export async function POST(
   request: Request,
@@ -95,35 +106,29 @@ export async function POST(
 
     const client = buildLLMClient();
     const generated = await generatePrompts(campaign.icpText ?? "", client);
-    const content =
+
+    const company = await createPromptVersion(db, {
+      campaignId: id,
+      kind: "company",
+      content: generated.company_fit_prompt,
+      source: "generated",
+    });
+    const title = await createPromptVersion(db, {
+      campaignId: id,
+      kind: "title",
+      content: generated.title_fit_prompt,
+      source: "generated",
+    });
+
+    const requested =
       parsed.data.kind === "company"
-        ? generated.company_fit_prompt
-        : generated.title_fit_prompt;
+        ? { kind: "company", version: company.version, content: company.content }
+        : { kind: "title", version: title.version, content: title.content };
 
-    const [latest] = await db
-      .select({ version: prompts.version })
-      .from(prompts)
-      .where(and(eq(prompts.campaignId, id), eq(prompts.kind, parsed.data.kind)))
-      .orderBy(desc(prompts.version))
-      .limit(1);
-
-    const version = (latest?.version ?? 0) + 1;
-
-    await db
-      .insert(prompts)
-      .values({
-        campaignId: id,
-        kind: parsed.data.kind,
-        version,
-        content,
-        source: "generated",
-      })
-      .onConflictDoUpdate({
-        target: [prompts.campaignId, prompts.kind, prompts.version],
-        set: { content, source: "generated" },
-      });
-
-    return jsonNoStore({ kind: parsed.data.kind, version, content });
+    return jsonNoStore({
+      ...requested,
+      versions: { company: company.version, title: title.version },
+    });
   } catch (error) {
     return serverError("Failed to generate prompt", error);
   }
@@ -133,7 +138,9 @@ export async function POST(
  * Save an edited prompt as a new version.
  *
  * The fit results are cached per prompt version, so editing a prompt
- * invalidates the cache for that kind without touching the other kind.
+ * invalidates the cache for that kind without touching the other kind. The
+ * version number is allocated under a row lock, so two concurrent saves cannot
+ * overwrite each other.
  */
 export async function PUT(
   request: Request,
@@ -157,30 +164,18 @@ export async function PUT(
     const campaign = await getCampaign(db, id);
     if (!campaign) return notFoundError("Campaign not found");
 
-    const [latest] = await db
-      .select({ version: prompts.version })
-      .from(prompts)
-      .where(and(eq(prompts.campaignId, id), eq(prompts.kind, parsed.data.kind)))
-      .orderBy(desc(prompts.version))
-      .limit(1);
+    const created = await createPromptVersion(db, {
+      campaignId: id,
+      kind: parsed.data.kind,
+      content: parsed.data.content,
+      source: "edited",
+    });
 
-    const version = (latest?.version ?? 0) + 1;
-
-    await db
-      .insert(prompts)
-      .values({
-        campaignId: id,
-        kind: parsed.data.kind,
-        version,
-        content: parsed.data.content,
-        source: "edited",
-      })
-      .onConflictDoUpdate({
-        target: [prompts.campaignId, prompts.kind, prompts.version],
-        set: { content: parsed.data.content, source: "edited" },
-      });
-
-    return jsonNoStore({ kind: parsed.data.kind, version, content: parsed.data.content });
+    return jsonNoStore({
+      kind: created.kind,
+      version: created.version,
+      content: created.content,
+    });
   } catch (error) {
     return serverError("Failed to save prompt", error);
   }

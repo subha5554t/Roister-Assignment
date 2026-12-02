@@ -83,20 +83,53 @@ async function readStats(db: Database, campaignId: string): Promise<PipelineStat
   return { ...emptyPipelineStats(), ...stored };
 }
 
-async function latestPrompt(
+/**
+ * The prompt a campaign is currently scored with.
+ *
+ * A campaign snapshots the prompt version it uses (`company_prompt_version` /
+ * `title_prompt_version`), so editing or regenerating a prompt does not
+ * silently change the verdicts of a campaign that is already running - the new
+ * version only takes effect when the campaign is re-run with it. The snapshot
+ * is filled in here for campaigns that predate it.
+ */
+async function promptForCampaign(
   db: Database,
-  campaignId: string,
+  campaign: Campaign,
   kind: "company" | "title",
 ): Promise<{ version: number; content: string } | null> {
+  const snapshot =
+    kind === "company" ? campaign.companyPromptVersion : campaign.titlePromptVersion;
+
   const rows = await db
     .select({ version: prompts.version, content: prompts.content })
     .from(prompts)
-    .where(and(eq(prompts.campaignId, campaignId), eq(prompts.kind, kind)))
+    .where(
+      and(
+        eq(prompts.campaignId, campaign.id),
+        eq(prompts.kind, kind),
+        snapshot === null ? undefined : eq(prompts.version, snapshot),
+      ),
+    )
     .orderBy(desc(prompts.version))
     .limit(1);
 
   const row = rows[0];
-  return row ? { version: row.version, content: row.content } : null;
+  if (!row) return null;
+
+  if (snapshot === null) {
+    // A campaign without a snapshot: record the version that is being used so
+    // the leads table can report it.
+    await db
+      .update(campaigns)
+      .set(
+        kind === "company"
+          ? { companyPromptVersion: row.version }
+          : { titlePromptVersion: row.version },
+      )
+      .where(eq(campaigns.id, campaign.id));
+  }
+
+  return { version: row.version, content: row.content };
 }
 
 type StageResult = {
@@ -150,7 +183,7 @@ async function runStage(
     }
 
     case "company_fit": {
-      const prompt = await latestPrompt(db, campaignId, "company");
+      const prompt = await promptForCampaign(db, campaign, "company");
       if (!prompt) {
         // The prompt stage has not run yet; generate it from the ICP first.
         // Prompt generation is its own tick: a provider call can take longer
@@ -263,7 +296,7 @@ async function runStage(
     }
 
     case "title_fit": {
-      const prompt = await latestPrompt(db, campaignId, "title");
+      const prompt = await promptForCampaign(db, campaign, "title");
       if (!prompt) {
         throw new Error("The title-fit prompt is missing.");
       }
@@ -463,6 +496,9 @@ export async function runTick(
     const stats = await readStats(db, campaignId);
     const result = await runStage(db, campaign, campaign.stage, stats, deadlineAt);
 
+    // The update only lands while this tick still owns the lease. If the
+    // lease expired and another worker (or a re-run) took the campaign over,
+    // that worker owns the state now and this tick must not overwrite it.
     await db
       .update(campaigns)
       .set({
@@ -472,7 +508,7 @@ export async function runTick(
         ...(result.done ? { completedAt: new Date(), lastError: null } : {}),
         updatedAt: new Date(),
       })
-      .where(eq(campaigns.id, campaignId));
+      .where(and(eq(campaigns.id, campaignId), eq(campaigns.leaseOwner, owner)));
 
     await renewLease(db, campaignId, owner);
 

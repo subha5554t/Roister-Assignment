@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { Check, Copy, Loader2, Pencil, RotateCcw, Save, X } from "lucide-react";
@@ -36,6 +36,8 @@ type PromptRow = {
 type PromptsResponse = {
   campaignId: string;
   prompts: PromptRow[];
+  /** The versions the campaign is currently scored with. */
+  inUse: Record<PromptKind, number | null>;
 };
 
 const MAX_LENGTH = 20_000;
@@ -67,6 +69,14 @@ export function PromptsPanel({ campaignId }: { campaignId: string }) {
   const [editing, setEditing] = useState<PromptKind | null>(null);
   const [draft, setDraft] = useState("");
   const [copied, setCopied] = useState<PromptKind | null>(null);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // The copy indicator is a timer; it must not fire after the panel is gone.
+  useEffect(() => {
+    return () => {
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+    };
+  }, []);
 
   const query = useQuery({
     queryKey: ["campaign", campaignId, "prompts"],
@@ -74,6 +84,7 @@ export function PromptsPanel({ campaignId }: { campaignId: string }) {
   });
 
   const latest = latestByKind(query.data?.prompts ?? []);
+  const inUse = query.data?.inUse ?? { company: null, title: null };
 
   const refresh = async () => {
     await queryClient.invalidateQueries({ queryKey: ["campaign", campaignId] });
@@ -107,11 +118,17 @@ export function PromptsPanel({ campaignId }: { campaignId: string }) {
         body: JSON.stringify({ kind }),
       });
       if (!response.ok) throw new Error("Could not regenerate the prompt.");
-      return (await response.json()) as { kind: PromptKind; version: number };
+      return (await response.json()) as {
+        kind: PromptKind;
+        version: number;
+        versions: Record<PromptKind, number>;
+      };
     },
     onSuccess: async (result) => {
       setEditing(null);
-      toast.success(`${TITLES[result.kind]} regenerated as v${result.version}`);
+      toast.success(
+        `${TITLES[result.kind]} regenerated as v${result.version} (company v${result.versions.company}, title v${result.versions.title})`,
+      );
       await refresh();
     },
     onError: (error: Error) => toast.error(error.message),
@@ -119,20 +136,17 @@ export function PromptsPanel({ campaignId }: { campaignId: string }) {
 
   const rerun = useMutation({
     mutationFn: async (input: { kind: PromptKind; content?: string }) => {
-      // "Save & re-run" saves the edit first, then re-scores the campaign.
-      if (input.content !== undefined) {
-        const saved = await fetch(`/api/campaigns/${campaignId}/prompts`, {
-          method: "PUT",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ kind: input.kind, content: input.content }),
-        });
-        if (!saved.ok) throw new Error("Could not save the prompt.");
-      }
-
+      // "Save & re-run" is one request: the server stores the edit and resets
+      // the campaign in the same transaction, so a failure cannot leave a
+      // saved version behind that the campaign does not use.
       const response = await fetch(`/api/campaigns/${campaignId}/rerun`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ kind: input.kind }),
+        body: JSON.stringify(
+          input.content === undefined
+            ? { kind: input.kind }
+            : { kind: input.kind, content: input.content },
+        ),
       });
       if (!response.ok) {
         const body = (await response.json().catch(() => null)) as { error?: string } | null;
@@ -152,7 +166,8 @@ export function PromptsPanel({ campaignId }: { campaignId: string }) {
     try {
       await navigator.clipboard.writeText(content);
       setCopied(kind);
-      setTimeout(() => setCopied(null), 1_500);
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+      copyTimer.current = setTimeout(() => setCopied(null), 1_500);
     } catch {
       toast.error("The clipboard is not available in this browser.");
     }
@@ -204,6 +219,15 @@ export function PromptsPanel({ campaignId }: { campaignId: string }) {
               <span className="rounded-full border px-2 py-0.5 text-xs text-muted-foreground">
                 v{prompt.version} · {prompt.source}
               </span>
+              {inUse[kind] === prompt.version ? (
+                <span className="rounded-full border border-success/40 bg-success/10 px-2 py-0.5 text-xs text-success">
+                  in use
+                </span>
+              ) : inUse[kind] === null ? null : (
+                <span className="rounded-full border px-2 py-0.5 text-xs text-muted-foreground">
+                  the campaign still uses v{inUse[kind]}
+                </span>
+              )}
 
               <div className="ml-auto flex items-center gap-1">
                 <Button
@@ -322,14 +346,16 @@ export function PromptsPanel({ campaignId }: { campaignId: string }) {
                 </div>
               ) : null}
 
-              <details className="rounded-md border bg-muted/20 px-3 py-2">
-                <summary className="cursor-pointer text-xs font-medium text-muted-foreground">
+              {/* The output contract is appended by the server: it is shown
+                  muted and read-only, and the user cannot delete it. */}
+              <div className="rounded-md border bg-muted/20 px-3 py-2">
+                <p className="text-xs font-medium text-muted-foreground">
                   Output contract (added by the server - cannot be edited)
-                </summary>
-                <pre className="mt-2 whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
+                </p>
+                <pre className="mt-1.5 max-h-48 overflow-auto whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
                   {OUTPUT_CONTRACT}
                 </pre>
-              </details>
+              </div>
             </div>
           </section>
         );

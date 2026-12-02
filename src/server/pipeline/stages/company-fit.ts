@@ -259,7 +259,6 @@ export async function runCompanyFitStage(
       fit: sql<number>`count(*) FILTER (WHERE verdict = 'fit')::int`,
       noFit: sql<number>`count(*) FILTER (WHERE verdict = 'no_fit')::int`,
       errors: sql<number>`count(*) FILTER (WHERE verdict = 'error')::int`,
-      scored: sql<number>`count(*)::int`,
     })
     .from(companyFitResults)
     .where(
@@ -269,13 +268,34 @@ export async function runCompanyFitStage(
       ),
     );
 
+  // Only the companies of the current lead set count. The cache can hold keys
+  // that are no longer in the campaign (a re-run with another prompt version
+  // leaves the old rows behind), and counting them would hide a pending unit
+  // and break the `companies_scored <= unique_companies` invariant.
+  const coveredRows = await db.execute(sql`
+    SELECT count(DISTINCT r.company_key)::int AS "covered"
+    FROM company_fit_results r
+    WHERE r.campaign_id = ${campaignId}
+      AND r.prompt_version = ${promptVersion}
+      AND EXISTS (
+        SELECT 1 FROM leads l
+        WHERE l.campaign_id = ${campaignId}
+          AND l.status = 'active'
+          AND l.company_key IS NOT NULL
+          AND l.company_key = r.company_key
+      )
+  `);
+  const covered = Number(
+    (coveredRows as unknown as { covered?: number }[])[0]?.covered ?? 0,
+  );
+
   const row = counts[0];
   return {
     fit: Number(row?.fit ?? 0),
     no_fit: Number(row?.noFit ?? 0),
     errors: Number(row?.errors ?? 0),
-    scored: Number(row?.scored ?? 0),
+    scored: covered,
     unique_total: units.length,
-    remaining: Math.max(0, units.length - Number(row?.scored ?? 0)),
+    remaining: Math.max(0, units.length - covered),
   };
 }

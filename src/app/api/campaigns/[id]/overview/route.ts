@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { and, desc, eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { getDb } from "@/server/db/client";
 import { getCampaign } from "@/server/repos/campaigns";
-import { companyFitResults, prompts, titleFitResults } from "@/server/db/schema";
+import { prompts } from "@/server/db/schema";
 import { jsonNoStore, notFoundError, serverError } from "@/lib/http";
 
 export const dynamic = "force-dynamic";
@@ -13,8 +13,12 @@ type RouteContext = { params: Promise<{ id: string }> };
 const idSchema = z.uuid();
 
 /**
- * Everything the overview tab needs: the funnel stats, the prompts that were
- * used, and the per-unit verdicts.
+ * Everything the overview tab needs: the funnel stats and the prompts that
+ * produced the current list.
+ *
+ * The endpoint is polled every two seconds while the campaign runs, so it
+ * stays small: the per-unit verdicts live in the results tables and are
+ * fetched per page by the leads tab.
  */
 export async function GET(
   _request: Request,
@@ -28,60 +32,33 @@ export async function GET(
     const campaign = await getCampaign(db, id);
     if (!campaign) return notFoundError("Campaign not found");
 
-    const companyPrompts = await db
-      .select({
-        id: prompts.id,
-        version: prompts.version,
-        content: prompts.content,
-        source: prompts.source,
-      })
-      .from(prompts)
-      .where(and(eq(prompts.campaignId, id), eq(prompts.kind, "company")))
-      .orderBy(desc(prompts.version))
-      .limit(1);
+    // The prompts that produced the current list, not the latest stored
+    // versions: a prompt that was edited but not re-run is not in use yet.
+    const usedPrompt = async (kind: "company" | "title", version: number | null) => {
+      if (version === null) return null;
+      const [row] = await db
+        .select({
+          kind: prompts.kind,
+          version: prompts.version,
+          content: prompts.content,
+          source: prompts.source,
+        })
+        .from(prompts)
+        .where(
+          and(
+            eq(prompts.campaignId, id),
+            eq(prompts.kind, kind),
+            eq(prompts.version, version),
+          ),
+        )
+        .limit(1);
+      return row ?? null;
+    };
 
-    const titlePrompts = await db
-      .select({
-        id: prompts.id,
-        version: prompts.version,
-        content: prompts.content,
-        source: prompts.source,
-      })
-      .from(prompts)
-      .where(and(eq(prompts.campaignId, id), eq(prompts.kind, "title")))
-      .orderBy(desc(prompts.version))
-      .limit(1);
-
-    // Only the results of the prompt versions that produced the current
-    // list are shown: a re-run keeps the old versions in the table for the
-    // audit trail, and showing them twice would be misleading.
-    const companyResults = await db
-      .select({
-        key: companyFitResults.companyKey,
-        verdict: companyFitResults.verdict,
-        reason: companyFitResults.reason,
-      })
-      .from(companyFitResults)
-      .where(
-        and(
-          eq(companyFitResults.campaignId, id),
-          eq(companyFitResults.promptVersion, campaign.companyPromptVersion ?? -1),
-        ),
-      );
-
-    const titleResults = await db
-      .select({
-        key: titleFitResults.titleKey,
-        verdict: titleFitResults.verdict,
-        reason: titleFitResults.reason,
-      })
-      .from(titleFitResults)
-      .where(
-        and(
-          eq(titleFitResults.campaignId, id),
-          eq(titleFitResults.promptVersion, campaign.titlePromptVersion ?? -1),
-        ),
-      );
+    const promptsUsed = {
+      company: await usedPrompt("company", campaign.companyPromptVersion ?? null),
+      title: await usedPrompt("title", campaign.titlePromptVersion ?? null),
+    };
 
     return jsonNoStore({
       campaign: {
@@ -95,14 +72,7 @@ export async function GET(
         updatedAt: campaign.updatedAt,
         completedAt: campaign.completedAt,
       },
-      prompts: {
-        company: companyPrompts[0] ?? null,
-        title: titlePrompts[0] ?? null,
-      },
-      results: {
-        company: companyResults,
-        title: titleResults,
-      },
+      promptsUsed,
     });
   } catch (error) {
     return serverError("Failed to load overview", error);

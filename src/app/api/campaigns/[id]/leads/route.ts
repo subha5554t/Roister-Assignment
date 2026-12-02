@@ -119,6 +119,7 @@ export async function GET(
         kind: prompts.kind,
         version: prompts.version,
         source: prompts.source,
+        content: prompts.content,
       })
       .from(prompts)
       .where(

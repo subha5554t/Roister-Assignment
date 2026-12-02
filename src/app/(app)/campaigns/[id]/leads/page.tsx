@@ -38,6 +38,7 @@ type PromptUsed = {
   kind: "company" | "title";
   version: number;
   source: "generated" | "edited";
+  content: string;
 };
 
 type LeadsResponse = {
@@ -89,7 +90,8 @@ async function fetchCampaignMeta(id: string): Promise<{ campaign: CampaignMeta }
  * The prompt versions that produced this list (spec section 8).
  *
  * The collapsible stays collapsed by default so the table keeps the full
- * width, and it says which prompt version scored which kind.
+ * width. It says which prompt version scored which kind and lets the user
+ * read the instruction that produced the list.
  */
 function PromptsUsed({
   promptsUsed,
@@ -116,18 +118,19 @@ function PromptsUsed({
         <ChevronDown className="ml-auto size-4 text-muted-foreground" aria-hidden="true" />
       </CollapsibleTrigger>
       <CollapsibleContent>
-        <ul className="space-y-1 border-t px-4 py-3 text-xs text-muted-foreground">
-          {promptsUsed.company ? (
-            <li>
-              Company-fit prompt · v{promptsUsed.company.version} · {promptsUsed.company.source}
-            </li>
-          ) : null}
-          {promptsUsed.title ? (
-            <li>
-              Title-fit prompt · v{promptsUsed.title.version} · {promptsUsed.title.source}
-            </li>
-          ) : null}
-        </ul>
+        <div className="space-y-3 border-t px-4 py-3">
+          {entries.map((entry) => (
+            <details key={entry.kind} className="text-xs">
+              <summary className="cursor-pointer text-muted-foreground">
+                {entry.kind === "company" ? "Company-fit" : "Title-fit"} prompt · v{entry.version} ·{" "}
+                {entry.source}
+              </summary>
+              <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap rounded-md bg-muted/40 p-3 text-xs leading-relaxed text-muted-foreground">
+                {entry.content}
+              </pre>
+            </details>
+          ))}
+        </div>
       </CollapsibleContent>
     </Collapsible>
   );

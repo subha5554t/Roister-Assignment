@@ -6,6 +6,8 @@ import { jsonNoStore, notFoundError, serverError, validationError } from "@/lib/
 import { getDb } from "@/server/db/client";
 import { campaigns, jobEvents, leads, prompts } from "@/server/db/schema";
 import { getCampaign } from "@/server/repos/campaigns";
+import { createPromptVersion } from "@/server/repos/prompts";
+import { acquireLease, releaseLease } from "@/server/pipeline/lease";
 
 export const dynamic = "force-dynamic";
 
@@ -15,6 +17,13 @@ const idSchema = z.uuid();
 
 const bodySchema = z.object({
   kind: z.enum(["company", "title"]),
+  /**
+   * The edited instruction. When present it is stored as a new version in the
+   * same transaction that resets the campaign, so "Save & re-run" is one
+   * atomic action: either the new version exists and the campaign is reset,
+   * or neither happened.
+   */
+  content: z.string().trim().min(1).max(20_000).optional(),
 });
 
 /**
@@ -36,7 +45,7 @@ const RERUNNABLE_STATUSES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Re-run a campaign with the current prompt version.
+ * Re-run a campaign with a prompt version.
  *
  * "Save & re-run" in the Prompts tab saves an edited prompt and then asks
  * for the campaign to be scored again with it. Only the edited kind is
@@ -45,6 +54,9 @@ const RERUNNABLE_STATUSES: ReadonlySet<string> = new Set([
  *
  * The fit results are cached per prompt version, so a new version is scored
  * from scratch while an unchanged version is re-used from the cache.
+ *
+ * The re-run holds the campaign lease while it resets the state, so it can
+ * never race a tick that is scoring the campaign with the old prompt.
  */
 export async function POST(
   request: Request,
@@ -62,13 +74,26 @@ export async function POST(
 
   const parsed = bodySchema.safeParse(body);
   if (!parsed.success) return validationError(parsed.error);
-  const { kind } = parsed.data;
+  const { kind, content } = parsed.data;
+
+  const db = getDb();
+  const owner = `rerun-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+
+  // The lease is the lock: while the re-run holds it no tick can score the
+  // campaign, and a tick that arrives in between simply waits for the next
+  // polling round.
+  const campaign = await acquireLease(db, id, owner);
+  if (!campaign) {
+    // No lease: either the campaign does not exist or a tick owns it.
+    const existing = await getCampaign(db, id);
+    if (!existing) return notFoundError("Campaign not found");
+    return NextResponse.json(
+      { error: "The campaign is busy processing - try again in a moment." },
+      { status: 409 },
+    );
+  }
 
   try {
-    const db = getDb();
-    const campaign = await getCampaign(db, id);
-    if (!campaign) return notFoundError("Campaign not found");
-
     if (!RERUNNABLE_STATUSES.has(campaign.status)) {
       return NextResponse.json(
         { error: `A campaign in status "${campaign.status}" cannot be re-run.` },
@@ -98,19 +123,32 @@ export async function POST(
       }
     }
 
-    // The latest prompt of this kind is the one the re-run will use.
-    const [latest] = await db
-      .select({ version: prompts.version })
-      .from(prompts)
-      .where(and(eq(prompts.campaignId, id), eq(prompts.kind, kind)))
-      .orderBy(desc(prompts.version))
-      .limit(1);
+    // The prompt the re-run will use: the edited text as a new version, or
+    // the latest stored version of that kind.
+    let version: number;
+    if (content !== undefined) {
+      const created = await createPromptVersion(db, {
+        campaignId: id,
+        kind,
+        content,
+        source: "edited",
+      });
+      version = created.version;
+    } else {
+      const [latest] = await db
+        .select({ version: prompts.version })
+        .from(prompts)
+        .where(and(eq(prompts.campaignId, id), eq(prompts.kind, kind)))
+        .orderBy(desc(prompts.version))
+        .limit(1);
 
-    if (!latest) {
-      return NextResponse.json(
-        { error: `There is no ${kind}-fit prompt to run yet.` },
-        { status: 409 },
-      );
+      if (!latest) {
+        return NextResponse.json(
+          { error: `There is no ${kind}-fit prompt to run yet.` },
+          { status: 409 },
+        );
+      }
+      version = latest.version;
     }
 
     if (kind === "company") {
@@ -133,6 +171,19 @@ export async function POST(
             OR drop_reason IN ('company_no_fit', 'title_no_fit', 'personal_email', 'domain_mismatch')
           )
       `);
+      // Leads that are still active keep a verdict of the previous prompt
+      // version; clear it so the list never mixes two versions.
+      await db.execute(sql`
+        UPDATE leads
+        SET company_fit = NULL,
+            company_fit_reason = NULL,
+            title_fit = NULL,
+            title_fit_reason = NULL,
+            updated_at = now()
+        WHERE campaign_id = ${id}
+          AND status = 'active'
+          AND drop_reason IS NULL
+      `);
     } else {
       // The company fit is unchanged, so only the title verdicts and the
       // data-check drops are cleared.
@@ -149,6 +200,15 @@ export async function POST(
             status = 'qualified'
             OR drop_reason IN ('title_no_fit', 'personal_email', 'domain_mismatch')
           )
+      `);
+      await db.execute(sql`
+        UPDATE leads
+        SET title_fit = NULL,
+            title_fit_reason = NULL,
+            updated_at = now()
+        WHERE campaign_id = ${id}
+          AND status = 'active'
+          AND drop_reason IS NULL
       `);
     }
 
@@ -188,27 +248,29 @@ export async function POST(
         completedAt: null,
         lastError: null,
         ...(kind === "company"
-          ? { companyPromptVersion: latest.version }
-          : { titlePromptVersion: latest.version }),
+          ? { companyPromptVersion: version }
+          : { titlePromptVersion: version }),
         updatedAt: new Date(),
       })
-      .where(eq(campaigns.id, id));
+      .where(and(eq(campaigns.id, id), eq(campaigns.leaseOwner, owner)));
 
     await db.insert(jobEvents).values({
       campaignId: id,
       level: "info",
       stage: kind === "company" ? "company_fit" : "title_fit",
-      message: `Re-run requested for the ${kind}-fit prompt (v${latest.version})`,
-      meta: { kind, promptVersion: latest.version },
+      message: `Re-run requested for the ${kind}-fit prompt (v${version})`,
+      meta: { kind, promptVersion: version },
     });
 
     return jsonNoStore({
       ok: true,
       kind,
-      promptVersion: latest.version,
+      promptVersion: version,
       stage: kind === "company" ? "company_fit" : "title_fit",
     });
   } catch (error) {
     return serverError("Failed to re-run the campaign", error);
+  } finally {
+    await releaseLease(db, id, owner);
   }
 }
