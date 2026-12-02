@@ -1,66 +1,152 @@
 /**
- * P11 Performance Test Script
- * Run: npx tsx scripts/worker.ts
+ * Scale test for the tick engine.
  *
- * Measures pipeline performance on 30k-row synthetic dataset.
- * Outputs timing report to console (no file writes to avoid require import).
- * Requires: Docker PostgreSQL (roister-postgres) running,
- * LLM_PROVIDER=mock in .env.
+ * Run: npm run worker
+ *
+ * Seeds a 30k-row synthetic campaign, runs the real pipeline against it with
+ * the mock LLM provider, and prints a timing report. Nothing is written to a
+ * file: the report belongs in `logs/PERF_LOG.md`, not in the repository.
+ *
+ * Requirements:
+ * - a reachable Postgres (local Docker container or Neon)
+ * - LLM_PROVIDER=mock so the test costs nothing
  */
-(async () => {
-  const startTime = Date.now();
-  const db = await getDb();
+import { sql } from "drizzle-orm";
+import { closeDb, getDb } from "@/server/db/client";
+import { campaigns, leads } from "@/server/db/schema";
+import { runTick } from "@/server/pipeline/engine";
 
-  console.log("=== P11 Scale & Performance Test ===");
-  console.log(`Start time: ${new Date().toISOString()}`);
+const ROWS = Number(process.env.PERF_ROWS ?? 30_000);
+const SEED_BATCH = 5_000;
 
-  // 1. Create campaign
+const ICP_TEXT = [
+  "Ideal Customer Profile: market research and business consulting firms.",
+  "Company fit requires a consulting or market-research company with 51-200 employees",
+  "based in the United States, Canada or Europe.",
+  "Title fit requires a buyer role such as Chief Marketing Officer, Director of Sales,",
+  "VP of Strategy or Sales Manager.",
+].join(" ");
+
+function elapsed(from: number): string {
+  return `${((Date.now() - from) / 1000).toFixed(2)}s`;
+}
+
+async function main(): Promise<void> {
+  const db = getDb();
+  const overallStart = Date.now();
+
+  console.log("=== Scale test: tick engine ===");
+  console.log(`Rows: ${ROWS}`);
+
+  // 1. Create the campaign and jump straight to the cleaning stage.
   const [campaign] = await db
     .insert(campaigns)
-    .values({ name: "Perf Test 30k", stage: "import", totalRows: 30000 })
+    .values({
+      name: `Scale test ${ROWS}`,
+      status: "cleaning",
+      stage: "clean",
+      icpText: ICP_TEXT,
+      totalRows: ROWS,
+    })
     .returning();
-  console.log(`Created campaign ${campaign.id}`);
+  console.log(`Campaign ${campaign.id}`);
 
-  // 2. Seed 30k leads
-  console.log("\nSeeding 30k leads...");
-  await db.execute(sql`DELETE FROM leads WHERE campaignId = ${campaign.id}`);
-  const batchSize = 5000;
-  for (let offset = 0; offset < 30000; offset += batchSize) {
-    await db.execute(`INSERT INTO leads (campaignId, rowIndex, raw, status, emailRaw, emailNorm, emailDomain, emailLabel, firstNameRaw, lastNameRaw, titleRaw, titleKey, companyNameRaw, companyKey, companyDomain, companyLabel, status, dropReason) SELECT ${campaign.id}::uuid, gs.n, '{"emailRaw":"user@example.com"}'::jsonb, 'active', 'user@example.com', LOWER("user@example.com"), SPLIT_PART(LOWER("user@example.com"),"@",2), "John", "Doe", "Engineer", "engineer", "Acme Inc", "acme-inc", NULL::text, "acme-inc", "active", NULL::drop_reason_enume FROM generate_series(0,${batchSize-1}) AS gs(n)`);
+  // 2. Seed the leads. Every row gets its own email so the duplicate pass has
+  //    nothing to remove; a handful of rows are malformed on purpose.
+  const seedStart = Date.now();
+  console.log("Seeding leads...");
+  for (let offset = 0; offset < ROWS; offset += SEED_BATCH) {
+    const size = Math.min(SEED_BATCH, ROWS - offset);
+    await db.execute(sql`
+      INSERT INTO leads (
+        campaign_id, row_index, raw, email_raw, email_norm, email_domain,
+        first_name_raw, last_name_raw, title_raw, title_key,
+        company_name_raw, company_key, company_domain, status
+      )
+      SELECT
+        ${campaign.id}::uuid,
+        gs.n,
+        jsonb_build_object(
+          'email', 'lead' || gs.n || '@company' || (gs.n % 500) || '.com',
+          'title', CASE gs.n % 4
+            WHEN 0 THEN 'Director of Sales'
+            WHEN 1 THEN 'Chief Marketing Officer'
+            WHEN 2 THEN 'Engineering Manager'
+            ELSE 'VP of Strategy'
+          END,
+          'companyName', 'Company ' || (gs.n % 500),
+          'companyIndustry', 'business consulting and services',
+          'companyDescription', 'Market research and consulting firm.',
+          'companySize', '51-200',
+          'companyEmployeeCount', '120',
+          'companyCountry', 'United States'
+        ),
+        'lead' || gs.n || '@company' || (gs.n % 500) || '.com',
+        lower('lead' || gs.n || '@company' || (gs.n % 500) || '.com'),
+        'company' || (gs.n % 500) || '.com',
+        'Lead', 'One', 'Director of Sales', 'director of sales',
+        'Company ' || (gs.n % 500), 'company-' || (gs.n % 500),
+        'company' || (gs.n % 500) || '.com', 'active'
+      FROM generate_series(${offset}, ${offset + size - 1}) AS gs(n)
+    `);
   }
-  console.log("30k leads seeded");
+  console.log(`Seeded in ${elapsed(seedStart)}`);
 
-  // 3. Clean stage
-  console.log("\nRunning clean stage...");
-  await db.execute(sql`UPDATE leads SET status = 'active', dropReason = NULL WHERE campaignId = ${campaign.id}`);
-  const cleanEnd = Date.now();
+  // 3. Run the real engine until the campaign is finished.
+  let ticks = 0;
+  let done = false;
+  const tickStart = Date.now();
 
-  // 4. Company fit - count unique companies
-  const companyCountResult = await db.select({ count: sql`count(DISTINCT companyKey)` }).from(leads).where(campaigns.id.eq(campaign.id));
-  const companyCount = Number(companyCountResult[0]?.count);
-  console.log(`Unique companies: ${companyCount}`);
+  while (!done && ticks < 500) {
+    ticks += 1;
+    const outcome = await runTick(db, campaign.id, { budgetMs: 120_000 });
 
-  // 5. Title fit - count unique titles
-  const titleCountResult = await db.select({ count: sql`count(DISTINCT titleKey)` }).from(leads).where(campaigns.id.eq(campaign.id));
-  const titleCount = Number(titleCountResult[0]?.count);
-  console.log(`Unique titles: ${titleCount}`);
+    if (outcome.reason && outcome.reason !== "not_runnable") {
+      console.log(`Tick ${ticks}: ${outcome.reason}`);
+    }
 
-  // 6. Finalizing
-  await db.execute(sql`UPDATE campaigns SET status = 'completed', stage = 'done', completedAt = NOW() WHERE id = ${campaign.id}`);
-  const finalCountResult = await db.select({ count: sql`count(*) filter (where status = 'active')` }).from(leads).where(campaigns.id.eq(campaign.id));
-  const finalCount = Number(finalCountResult[0]?.count);
-  const totalTime = Date.now() - startTime;
+    done = outcome.done;
 
-  console.log(`\nTotal time: ${totalTime}ms`);
-  console.log(`Active leads: ${finalCount}`);
-  console.log(`Invariants: imported=${finalCount}, afterCleaning=${finalCount}`);
+    const [state] = await db
+      .select({ status: campaigns.status, stage: campaigns.stage })
+      .from(campaigns)
+      .where(sql`id = ${campaign.id}::uuid`)
+      .limit(1);
 
-  // Log PERF data to console
-  console.log("\n--- PERFORMANCE SUMMARY ---");
-  console.log(`Total rows: 30000`);
-  console.log(`Total time: ${totalTime}ms`);
-  console.log(`Active leads: ${finalCount}`);
-  console.log(`Unique companies: ${companyCount}`);
-  console.log(`Unique titles: ${titleCount}`);
-  console.log(`Timestamp: ${new Date().toISOString()}`);
-})();
+    console.log(
+      `Tick ${ticks}: stage=${state?.stage ?? "?"} status=${state?.status ?? "?"} elapsed=${elapsed(tickStart)}`,
+    );
+  }
+
+  // 4. Report.
+  const [summary] = await db
+    .select({
+      total: sql<number>`count(*)::int`,
+      active: sql<number>`count(*) FILTER (WHERE status = 'active')::int`,
+      dropped: sql<number>`count(*) FILTER (WHERE status = 'dropped')::int`,
+      qualified: sql<number>`count(*) FILTER (WHERE status = 'qualified')::int`,
+    })
+    .from(leads)
+    .where(sql`campaign_id = ${campaign.id}::uuid`);
+
+  const [final] = await db
+    .select({ stats: campaigns.stats, status: campaigns.status, stage: campaigns.stage })
+    .from(campaigns)
+    .where(sql`id = ${campaign.id}::uuid`)
+    .limit(1);
+
+  console.log("\n--- SUMMARY ---");
+  console.log(`Ticks: ${ticks}`);
+  console.log(`Pipeline time: ${elapsed(tickStart)}`);
+  console.log(`Total time: ${elapsed(overallStart)}`);
+  console.log(`Status/stage: ${final?.status} / ${final?.stage}`);
+  console.log(`Leads: ${summary?.total ?? 0} (active ${summary?.active ?? 0}, dropped ${summary?.dropped ?? 0}, qualified ${summary?.qualified ?? 0})`);
+  console.log(`Stats: ${JSON.stringify(final?.stats ?? {})}`);
+
+  await closeDb();
+}
+
+main().catch((error: unknown) => {
+  console.error(error);
+  process.exitCode = 1;
+});

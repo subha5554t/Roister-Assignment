@@ -10,6 +10,9 @@ import { bulkInsertLeads } from "@/server/repos/leads";
 
 export const dynamic = "force-dynamic";
 
+/** A chunk is a few megabytes; the insert is bounded and fast. */
+export const maxDuration = 60;
+
 /** A 2.5 MB chunk of rows plus JSON overhead; Vercel caps requests at 4.5 MB. */
 const MAX_CHUNK_BYTES = 4 * 1024 * 1024;
 const MAX_ROWS_PER_CHUNK = 5_000;

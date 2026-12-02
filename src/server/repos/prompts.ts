@@ -1,9 +1,5 @@
 import { eq, sql, and } from "drizzle-orm";
-import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
-import { getEnv } from "@/lib/env";
 import { prompts, type Prompt } from "@/server/db/schema";
-import type * as schema from "@/server/db/schema";
-import { campaigns } from "@/server/db/schema";
 import type { Database } from "@/server/repos/campaigns";
 
 export type { Prompt };

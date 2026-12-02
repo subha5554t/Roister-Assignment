@@ -14,9 +14,6 @@ export function ProcessingStepper({
   steps: string[];
   currentStep: string;
 }) {
-  const totalSteps = steps.length;
-  const isLast = currentStep === steps[steps.length - 1] || currentStep === "done";
-
   const stepElements = steps.map((step, index) => {
     const isCompleted = index < currentStepIndex(steps, currentStep);
     const isCurrent = index === currentStepIndex(steps, currentStep);
@@ -54,6 +51,7 @@ function currentStepIndex(steps: string[], current: string): number {
     company_fit: 2,
     title_fit: 3,
     finalizing: 4,
+    finalize: 4,
     done: 5,
     completed: 5,
     completed_with_errors: 5,

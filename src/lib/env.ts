@@ -34,6 +34,8 @@ const envSchema = z
     LLM_BASE_URL: optionalUrl,
     LLM_API_KEY: optionalString,
     LLM_MODEL: optionalString,
+    /** Comma-separated models to try when the primary one is unavailable. */
+    LLM_MODEL_FALLBACKS: optionalString,
     LLM_CONCURRENCY: z.coerce.number().int().min(1).max(20).default(6),
     LLM_COMPANY_BATCH_SIZE: z.coerce.number().int().min(1).max(100).default(20),
     LLM_TITLE_BATCH_SIZE: z.coerce.number().int().min(1).max(200).default(40),

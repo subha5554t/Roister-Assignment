@@ -16,6 +16,8 @@ export function FitBadge({
   reason?: string;
   className?: string;
 }) {
+  const label = verdict === "fit" ? "Fit" : verdict === "no_fit" ? "No Fit" : "Error";
+
   return (
     <Badge
       variant="secondary"
@@ -24,8 +26,10 @@ export function FitBadge({
         FIT_TONE[verdict],
         className,
       )}
+      // The reason explains the verdict; it is only useful on hover.
+      title={reason}
     >
-      {verdict === "fit" ? "Fit" : verdict === "no_fit" ? "No Fit" : "Error"}
+      {label}
     </Badge>
   );
 }

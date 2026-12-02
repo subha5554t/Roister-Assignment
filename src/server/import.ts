@@ -1,4 +1,5 @@
 import type { HeaderMapping } from "@/core/csv-columns";
+import { buildCanonicalRow } from "@/core/lead-fields";
 import { preprocessRows, type CsvRow } from "@/core/preprocess";
 import type { NewLead } from "@/server/db/schema";
 
@@ -10,10 +11,13 @@ export type BuildLeadRowsInput = {
 };
 
 /**
- * Map raw CSV rows to lead inserts. `preprocessRows` is called per row on
- * purpose: cross-row duplicate detection belongs to the cleaning stage (P6),
- * where the whole campaign is visible. Import keeps every row active so the
- * cleaning stage can apply the spec order and report exact counts.
+ * Map raw CSV rows to lead inserts.
+ *
+ * `preprocessRows` is called per row on purpose: cross-row duplicate
+ * detection belongs to the cleaning stage (P6), where the whole campaign is
+ * visible. The per-row decisions that *are* row-local (blank email, malformed
+ * email) and the cleaned names are stored right away, so the database always
+ * holds the same values the pure core produced.
  */
 export function buildLeadRows({
   campaignId,
@@ -28,7 +32,7 @@ export function buildLeadRows({
     return {
       campaignId,
       rowIndex: startRow + offset,
-      raw: row,
+      raw: buildCanonicalRow(row, mapping),
 
       emailRaw: lead.emailRaw || null,
       emailNorm: lead.emailNorm || null,
@@ -45,8 +49,12 @@ export function buildLeadRows({
       companyDomain: lead.companyDomain,
       companyLabel: lead.companyLabel,
 
-      status: "active",
-      dropReason: null,
+      firstNameClean: lead.firstNameClean || null,
+      lastNameClean: lead.lastNameClean || null,
+      companyNameClean: lead.companyNameClean || null,
+
+      status: lead.status,
+      dropReason: lead.dropReason,
     };
   });
 }

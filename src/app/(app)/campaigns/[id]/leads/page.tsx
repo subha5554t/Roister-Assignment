@@ -1,193 +1,308 @@
-import { NextResponse } from "next/server";
-import { getDb } from "@/server/db/client";
-import { getCampaign } from "@/server/repos/campaigns";
-import { z } from "zod";
+"use client";
+
+import { use, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { ArrowLeft, Download, Loader2 } from "lucide-react";
+import Link from "next/link";
+import { Button } from "@/components/ui/button";
 import { FitBadge } from "@/components/fit-badge";
 import { StatusBadge } from "@/components/status-badge";
-import { Button } from "@/components/ui/button";
-import Link from "next/link";
-import { ArrowLeft } from "lucide-react";
+import { PipelineTicker } from "@/components/pipeline-ticker";
 import ProcessingStepper from "@/components/processing-stepper";
-import { sql, eq } from "drizzle-orm";
+import { isRunningStatus, type CampaignStatus } from "@/lib/campaign-status";
+import { formatNumber } from "@/lib/format";
 
-import { campaigns } from "@/server/db/schema";
-import { leads, companyFitResults, titleFitResults } from "@/server/db/schema";
+type LeadRow = {
+  id: number;
+  rowIndex: number;
+  email: string | null;
+  firstName: string | null;
+  firstNameRaw: string | null;
+  lastName: string | null;
+  lastNameRaw: string | null;
+  title: string | null;
+  companyName: string | null;
+  companyNameRaw: string | null;
+  companyDomain: string | null;
+  companyFit: "fit" | "no_fit" | "error" | null;
+  titleFit: "fit" | "no_fit" | "error" | null;
+  companyFitReason: string | null;
+  titleFitReason: string | null;
+  status: "active" | "dropped" | "qualified";
+  dropReason: string | null;
+  dropDetail: string | null;
+};
 
-export const dynamic = "force-dynamic";
+type LeadsResponse = {
+  leads: LeadRow[];
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+};
 
-type RouteContext = { params: Promise<{ id: string }> };
-const idSchema = z.uuid();
+type CampaignMeta = {
+  status: CampaignStatus;
+  stage: string;
+  totalRows: number;
+  stats: { imported?: number; qualified?: number };
+};
 
-export async function GET(
-  _request: Request,
-  { params }: RouteContext,
-): Promise<NextResponse> {
-  const { id } = await params;
-  if (!z.uuid().safeParse(id).success) return NextResponse.json({ error: "Invalid campaign ID" }, { status: 400 });
+const STEPS = ["Import", "Clean", "Company Fit", "Title Fit", "Finalize"];
 
-  try {
-    const db = getDb();
+async function fetchLeads(
+  id: string,
+  filters: { page: number; companyFit: string; titleFit: string; status: string; search: string },
+): Promise<LeadsResponse> {
+  const query = new URLSearchParams();
+  query.set("page", String(filters.page));
+  if (filters.companyFit) query.set("companyFit", filters.companyFit);
+  if (filters.titleFit) query.set("titleFit", filters.titleFit);
+  if (filters.status) query.set("status", filters.status);
+  if (filters.search) query.set("search", filters.search);
 
-    // Acquire lease: only one tick may run at a time per campaign.
-    const [campaign] = await db
-      .update(campaigns)
-      .set({ leaseOwner: "worker" })
-      .where(eq(campaigns.id, id))
-      .returning();
-
-    if (!campaign) {
-      return NextResponse.json({ success: false, details: "Another tick is running or campaign not found." });
-    }
-
-    // Return current state for the tick.
-    return NextResponse.json({ success: true, id: campaign.id, status: campaign.status, stage: campaign.stage });
-  } catch (error) {
-    return NextResponse.json({ error: "Tick failed", details: (error as Error).message }, { status: 500 });
-  }
-}
-
-export async function POST(
-  _request: Request,
-  { params }: RouteContext,
-): Promise<NextResponse> {
-  return GET(_request, { params });
-}
-
-export default async function LeadsPage({
-  params,
-  searchParams,
-}: {
-  params: Promise<{ id: string }>;
-  searchParams: Promise<{ tab?: string | string[] }>;
-}) {
-  const { id } = await params;
-  if (!z.uuid().safeParse(id).success) throw "Invalid campaign ID";
-
-  const { tab } = await searchParams;
-  const requested = Array.isArray(tab) ? tab[0] : tab;
-  const active = requested && ["overview", "leads"].includes(requested) ? requested : "leads";
-
-  const db = getDb();
-  const campaign = await getCampaign(db, id);
-  if (!campaign) return null;
-
-  const imported = campaign.stats?.imported ?? campaign.totalRows;
-  const hasResults = imported > 0;
-
-  // Fetch all leads for this campaign with their fit results.
-  const leadRows = await db
-    .select()
-    .from(leads)
-    .where(eq(leads.campaignId, id))
-    .orderBy(leads.rowIndex);
-
-  // Build maps of company_fit_results and title_fit_results verdicts.
-  const companyFitMap = new Map<string, "fit" | "no_fit" | "error">();
-  const titleFitMap = new Map<string, "fit" | "no_fit" | "error">();
-
-  if (campaign.status === "completed" || campaign.status === "completed_with_errors") {
-    // Load company fit results.
-    const companyResults = await db
-      .select({ companyKey: companyFitResults.companyKey, verdict: companyFitResults.verdict })
-      .from(companyFitResults)
-      .where(eq(companyFitResults.campaignId, id));
-
-    for (const r of companyResults) {
-      companyFitMap.set(r.companyKey, r.verdict as "fit" | "no_fit" | "error");
-    }
-
-    // Load title fit results.
-    const titleResults = await db
-      .select({ titleKey: titleFitResults.titleKey, verdict: titleFitResults.verdict })
-      .from(titleFitResults)
-      .where(eq(titleFitResults.campaignId, id));
-
-    for (const r of titleResults) {
-      titleFitMap.set(r.titleKey, r.verdict as "fit" | "no_fit" | "error");
-    }
-  }
-
-  // If no leads, show empty state.
-  if (!leadRows.length) {
-    return (
-      <div className="p-6 text-center">
-        <h2 className="text-lg font-semibold">Leads</h2>
-        <p className="mt-2 text-muted-foreground">No leads yet.</p>
-      </div>
-    );
-  }
-
-  // Build the rows with fit data.
-  const leadElements = leadRows.map((lead) => {
-    const companyKey = lead.companyKey ?? "unknown";
-    const titleKey = lead.titleKey ?? "unknown";
-    const companyFit = companyFitMap.get(companyKey) ?? "no_fit";
-    const titleFit = titleFitMap.get(titleKey) ?? "no_fit";
-    return (
-      <tr key={lead.id} className="border-b transition-colors hover:bg-muted/50">
-        <td className="p-3 align-middle">
-          <a href={`mailto:${lead.emailRaw}`} className="underline text-primary hover:text-primary/90">
-            {lead.emailRaw || "—"}
-          </a>
-        </td>
-        <td className="p-3 align-middle">
-          {lead.firstNameRaw || "—"} {lead.lastNameRaw || "—"}
-        </td>
-        <td className="p-3 align-middle">{lead.titleRaw || "—"}</td>
-        <td className="p-3 align-middle">{lead.companyNameRaw || "—"}</td>
-        <td className="p-3 align-middle">
-          <FitBadge verdict={companyFit} />{" "}
-          <FitBadge verdict={titleFit} />
-        </td>
-      </tr>
-    );
+  const response = await fetch(`/api/campaigns/${id}/leads?${query.toString()}`, {
+    cache: "no-store",
   });
+  if (!response.ok) throw new Error("Could not load the leads table.");
+  return (await response.json()) as LeadsResponse;
+}
+
+async function fetchCampaignMeta(id: string): Promise<{ campaign: CampaignMeta }> {
+  const response = await fetch(`/api/campaigns/${id}`, { cache: "no-store" });
+  if (!response.ok) throw new Error("Could not load the campaign.");
+  return (await response.json()) as { campaign: CampaignMeta };
+}
+
+export default function LeadsPage({ params }: { params: Promise<{ id: string }> }) {
+  // `params` is a promise in Next 16; a client component unwraps it with `use`.
+  const { id } = use(params);
+
+  const [page, setPage] = useState(1);
+  const [companyFit, setCompanyFit] = useState("");
+  const [titleFit, setTitleFit] = useState("");
+  const [status, setStatus] = useState("");
+  const [search, setSearch] = useState("");
+
+  const leadsQuery = useQuery({
+    queryKey: ["campaign", id, "leads", page, companyFit, titleFit, status, search],
+    queryFn: () => fetchLeads(id, { page, companyFit, titleFit, status, search }),
+    placeholderData: (previous) => previous,
+  });
+
+  const metaQuery = useQuery({
+    queryKey: ["campaign", id],
+    queryFn: () => fetchCampaignMeta(id),
+  });
+
+  const data = leadsQuery.data;
+  const meta = metaQuery.data?.campaign;
+  const running = meta ? isRunningStatus(meta.status) : false;
 
   return (
     <div className="space-y-6">
+      <PipelineTicker campaignId={id} active={running} />
+
       <div className="flex flex-wrap items-center gap-2.5">
-        <Link href="/campaigns" aria-label="Back to campaigns">
-          <span>
+        <Button asChild variant="ghost" size="icon-sm" className="-ml-1">
+          <Link href="/campaigns" aria-label="Back to campaigns">
             <ArrowLeft className="size-4" aria-hidden="true" />
-          </span>
-        </Link>
-        <h1 className="text-2xl font-semibold tracking-tight">{campaign.name}</h1>
-        <StatusBadge status={campaign.status} />
+          </Link>
+        </Button>
+        <h1 className="text-2xl font-semibold tracking-tight">Leads</h1>
+        {meta ? <StatusBadge status={meta.status} /> : null}
       </div>
 
-      <ProcessingStepper
-        steps={["Import", "Clean", "Company Fit", "Title Fit", "Finalize"]}
-        currentStep={campaign.stage}
-      />
+      <ProcessingStepper steps={STEPS} currentStep={meta?.stage ?? "import"} />
 
-      <div className="overflow-x-auto">
-        <table className="w-full rounded-lg border bg-card">
+      {leadsQuery.isError ? (
+        <p className="rounded-lg border border-danger bg-danger/40 px-4 py-3 text-sm" role="alert">
+          {leadsQuery.error instanceof Error
+            ? leadsQuery.error.message
+            : "Could not load the leads."}
+        </p>
+      ) : null}
+
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">
+          Search
+          <input
+            value={search}
+            onChange={(event) => {
+              setSearch(event.target.value);
+              setPage(1);
+            }}
+            placeholder="Email, company or title"
+            className="h-9 w-56 rounded-md border bg-background px-3 text-sm text-foreground"
+          />
+        </label>
+
+        <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">
+          Company fit
+          <select
+            value={companyFit}
+            onChange={(event) => {
+              setCompanyFit(event.target.value);
+              setPage(1);
+            }}
+            className="h-9 rounded-md border bg-background px-2 text-sm text-foreground"
+          >
+            <option value="">All</option>
+            <option value="fit">Fit</option>
+            <option value="no_fit">No fit</option>
+            <option value="error">Error</option>
+          </select>
+        </label>
+
+        <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">
+          Title fit
+          <select
+            value={titleFit}
+            onChange={(event) => {
+              setTitleFit(event.target.value);
+              setPage(1);
+            }}
+            className="h-9 rounded-md border bg-background px-2 text-sm text-foreground"
+          >
+            <option value="">All</option>
+            <option value="fit">Fit</option>
+            <option value="no_fit">No fit</option>
+            <option value="error">Error</option>
+          </select>
+        </label>
+
+        <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">
+          Status
+          <select
+            value={status}
+            onChange={(event) => {
+              setStatus(event.target.value);
+              setPage(1);
+            }}
+            className="h-9 rounded-md border bg-background px-2 text-sm text-foreground"
+          >
+            <option value="">All</option>
+            <option value="qualified">Qualified</option>
+            <option value="active">Active</option>
+            <option value="dropped">Dropped</option>
+          </select>
+        </label>
+      </div>
+
+      <div className="overflow-x-auto rounded-lg border bg-card">
+        <table className="w-full text-sm">
           <thead>
-            <tr>
-              <th className="p-3 text-left text-xs font-medium text-muted-foreground">#</th>
+            <tr className="border-b bg-muted/40">
               <th className="p-3 text-left text-xs font-medium text-muted-foreground">Email</th>
               <th className="p-3 text-left text-xs font-medium text-muted-foreground">Name</th>
+              <th className="p-3 text-left text-xs font-medium text-muted-foreground">Title</th>
               <th className="p-3 text-left text-xs font-medium text-muted-foreground">Company</th>
-              <th className="p-3 text-left text-xs font-medium text-muted-foreground">Fit</th>
+              <th className="p-3 text-left text-xs font-medium text-muted-foreground">Company fit</th>
+              <th className="p-3 text-left text-xs font-medium text-muted-foreground">Title fit</th>
+              <th className="p-3 text-left text-xs font-medium text-muted-foreground">Status</th>
             </tr>
           </thead>
-          <tbody>{leadElements}</tbody>
+          <tbody>
+            {leadsQuery.isLoading && !data ? (
+              <tr>
+                <td colSpan={7} className="p-8 text-center text-muted-foreground">
+                  <Loader2 className="mx-auto size-5 animate-spin" aria-hidden="true" />
+                </td>
+              </tr>
+            ) : null}
+
+            {!leadsQuery.isLoading && data && data.leads.length === 0 ? (
+              <tr>
+                <td colSpan={7} className="p-8 text-center text-muted-foreground">
+                  No leads match these filters.
+                </td>
+              </tr>
+            ) : null}
+
+            {data?.leads.map((lead) => (
+              <tr key={lead.id} className="border-b last:border-0 hover:bg-muted/30">
+                <td className="p-3">
+                  {lead.email ? (
+                    <a
+                      href={`mailto:${lead.email}`}
+                      className="text-primary underline-offset-2 hover:underline"
+                    >
+                      {lead.email}
+                    </a>
+                  ) : (
+                    <span className="text-muted-foreground">—</span>
+                  )}
+                </td>
+                <td className="p-3">
+                  {lead.firstName ?? lead.firstNameRaw ?? "—"} {lead.lastName ?? lead.lastNameRaw ?? ""}
+                </td>
+                <td className="p-3">{lead.title ?? "—"}</td>
+                <td className="p-3">{lead.companyName ?? lead.companyNameRaw ?? "—"}</td>
+                <td className="p-3">
+                  {lead.companyFit ? (
+                    <FitBadge verdict={lead.companyFit} reason={lead.companyFitReason ?? undefined} />
+                  ) : (
+                    <span className="text-muted-foreground">—</span>
+                  )}
+                </td>
+                <td className="p-3">
+                  {lead.titleFit ? (
+                    <FitBadge verdict={lead.titleFit} reason={lead.titleFitReason ?? undefined} />
+                  ) : (
+                    <span className="text-muted-foreground">—</span>
+                  )}
+                </td>
+                <td className="p-3">
+                  <span className="text-xs text-muted-foreground">
+                    {lead.status}
+                    {lead.dropReason ? ` · ${lead.dropReason.replace(/_/gu, " ")}` : ""}
+                  </span>
+                </td>
+              </tr>
+            ))}
+          </tbody>
         </table>
       </div>
 
-      <div className="mt-4 flex flex-wrap gap-2">
-        <Button asChild variant="ghost" size="sm">
-          <Link href="/campaigns" aria-label="Back to campaigns">
-            <span>
-              <ArrowLeft className="size-4" aria-hidden="true" />
-            </span>
+      {data ? (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs text-muted-foreground">
+            {formatNumber(data.total)} leads · page {data.page} of {data.totalPages}
+          </p>
+          <div className="flex gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={data.page <= 1}
+              onClick={() => setPage((current) => Math.max(1, current - 1))}
+            >
+              Previous
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={data.page >= data.totalPages}
+              onClick={() => setPage((current) => current + 1)}
+            >
+              Next
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      <div className="flex flex-wrap gap-2">
+        <Button asChild variant="outline" size="sm">
+          <Link href={`/campaigns/${id}/overview`}>
+            <ArrowLeft className="size-4" aria-hidden="true" />
+            Back to overview
           </Link>
         </Button>
-        <Button asChild variant="default" size="sm" onClick={() => window.location.href = `/campaigns/${id}/export-csv`}>
-          Export CSV
-        </Button>
-        <Button asChild variant="link" size="sm" aria-label="Stop campaign">
-          Stop
+
+        <Button asChild variant="default" size="sm">
+          <a href={`/api/campaigns/${id}/export`} download>
+            <Download className="size-4" aria-hidden="true" />
+            Export CSV
+          </a>
         </Button>
       </div>
     </div>

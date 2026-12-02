@@ -29,11 +29,15 @@ export interface LLMClient {
     messages: readonly LLMMessage[];
     temperature?: number;
     maxTokens?: number;
+    /** Abort the request when the caller's time budget is spent. */
+    signal?: AbortSignal;
   }): Promise<LLMTextResult>;
 
   generateJson<Output>(input: {
     messages: readonly LLMMessage[];
     schema: z.ZodSchema<Output>;
     temperature?: number;
+    /** Abort the request when the caller's time budget is spent. */
+    signal?: AbortSignal;
   }): Promise<LLMJsonResult<Output>>;
 }

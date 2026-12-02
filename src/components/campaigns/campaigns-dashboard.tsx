@@ -41,6 +41,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { StatusBadge } from "@/components/status-badge";
+import { CampaignsPipelineTicker } from "@/components/campaigns/campaigns-pipeline-ticker";
 import {
   canResumeCampaign,
   canStopCampaign,
@@ -80,6 +81,24 @@ async function deleteCampaignRequest(id: string): Promise<void> {
   throw new Error(message);
 }
 
+/** Stop or resume a campaign. The server parks the job on the next tick. */
+async function campaignActionRequest(
+  id: string,
+  action: "stop" | "resume",
+): Promise<void> {
+  const response = await fetch(`/api/campaigns/${id}/${action}`, { method: "POST" });
+  if (response.ok) return;
+
+  let message = `Failed to ${action} campaign`;
+  try {
+    const body = (await response.json()) as { error?: string };
+    if (body.error) message = body.error;
+  } catch {
+    // keep the default message
+  }
+  throw new Error(message);
+}
+
 export function CampaignsDashboard() {
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -105,11 +124,28 @@ export function CampaignsDashboard() {
     },
   });
 
+  const actionMutation = useMutation({
+    mutationFn: ({ id, action }: { id: string; action: "stop" | "resume" }) =>
+      campaignActionRequest(id, action),
+    onSuccess: async (_data, variables) => {
+      toast.success(variables.action === "stop" ? "Campaign stopping" : "Campaign resumed");
+      await queryClient.invalidateQueries({ queryKey: ["campaigns"] });
+    },
+    onError: (error: Error) => {
+      toast.error(error.message);
+    },
+  });
+
   const campaigns = campaignsQuery.data ?? [];
+  const runningIds = campaigns
+    .filter((campaign) => isRunningStatus(campaign.status))
+    .map((campaign) => campaign.id);
   const openCampaign = (id: string) => router.push(`/campaigns/${id}`);
 
   return (
     <div className="space-y-6">
+      <CampaignsPipelineTicker campaignIds={runningIds} />
+
       <div className="flex items-center justify-between gap-4">
         <h1 className="text-2xl font-semibold tracking-tight">Campaigns</h1>
         <Button asChild>
@@ -249,12 +285,17 @@ export function CampaignsDashboard() {
                           <ExternalLink className="size-4" aria-hidden="true" />
                           Open
                         </DropdownMenuItem>
-                        {/* Stop/Resume become live in P6; render only when the
-                            status actually supports the action. */}
+                        {/* Stop/Resume only appear when the status supports the
+                            action; the engine parks the job on the next tick. */}
                         {canStopCampaign(campaign.status) || canResumeCampaign(campaign.status) ? (
                           <DropdownMenuItem
-                            disabled
-                            title="Available once the processing engine is enabled"
+                            disabled={actionMutation.isPending}
+                            onSelect={() =>
+                              actionMutation.mutate({
+                                id: campaign.id,
+                                action: canResumeCampaign(campaign.status) ? "resume" : "stop",
+                              })
+                            }
                           >
                             {canResumeCampaign(campaign.status) ? (
                               <Play className="size-4" aria-hidden="true" />
