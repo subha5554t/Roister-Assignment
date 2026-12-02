@@ -30,8 +30,8 @@ const envSchema = z
     DATABASE_URL_UNPOOLED: optionalUrl,
 
     // --- LLM --------------------------------------------------------------
-    LLM_PROVIDER: z.enum(["openai-compatible", "mock"]).default("openai-compatible"),
-    LLM_BASE_URL: z.string().url().default("https://openrouter.ai/api/v1"),
+    LLM_PROVIDER: z.enum(["openai-compatible", "gemini", "mock"]).default("openai-compatible"),
+    LLM_BASE_URL: optionalUrl,
     LLM_API_KEY: optionalString,
     LLM_MODEL: optionalString,
     LLM_CONCURRENCY: z.coerce.number().int().min(1).max(20).default(6),
@@ -50,21 +50,31 @@ const envSchema = z
     MAX_ICP_BYTES: z.coerce.number().int().min(1_000).max(20_000_000).default(4_194_304),
   })
   .superRefine((value, ctx) => {
-    if (value.LLM_PROVIDER === "openai-compatible") {
+    const needsKey = value.LLM_PROVIDER === "openai-compatible" || value.LLM_PROVIDER === "gemini";
+    if (needsKey) {
       if (!value.LLM_API_KEY) {
         ctx.addIssue({
           code: "custom",
           path: ["LLM_API_KEY"],
-          message: "LLM_API_KEY is required when LLM_PROVIDER=openai-compatible",
+          message: `LLM_API_KEY is required when LLM_PROVIDER=${value.LLM_PROVIDER}`,
         });
       }
       if (!value.LLM_MODEL) {
         ctx.addIssue({
           code: "custom",
           path: ["LLM_MODEL"],
-          message: "LLM_MODEL is required when LLM_PROVIDER=openai-compatible",
+          message: `LLM_MODEL is required when LLM_PROVIDER=${value.LLM_PROVIDER}`,
         });
       }
+    }
+
+    // openai-compatible needs a base URL; gemini uses Google's endpoint by default.
+    if (value.LLM_PROVIDER === "openai-compatible" && !value.LLM_BASE_URL) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["LLM_BASE_URL"],
+        message: "LLM_BASE_URL is required when LLM_PROVIDER=openai-compatible",
+      });
     }
   });
 
