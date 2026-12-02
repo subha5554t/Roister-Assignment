@@ -52,6 +52,9 @@ export async function GET(
       .orderBy(desc(prompts.version))
       .limit(1);
 
+    // Only the results of the prompt versions that produced the current
+    // list are shown: a re-run keeps the old versions in the table for the
+    // audit trail, and showing them twice would be misleading.
     const companyResults = await db
       .select({
         key: companyFitResults.companyKey,
@@ -59,7 +62,12 @@ export async function GET(
         reason: companyFitResults.reason,
       })
       .from(companyFitResults)
-      .where(eq(companyFitResults.campaignId, id));
+      .where(
+        and(
+          eq(companyFitResults.campaignId, id),
+          eq(companyFitResults.promptVersion, campaign.companyPromptVersion ?? -1),
+        ),
+      );
 
     const titleResults = await db
       .select({
@@ -68,7 +76,12 @@ export async function GET(
         reason: titleFitResults.reason,
       })
       .from(titleFitResults)
-      .where(eq(titleFitResults.campaignId, id));
+      .where(
+        and(
+          eq(titleFitResults.campaignId, id),
+          eq(titleFitResults.promptVersion, campaign.titlePromptVersion ?? -1),
+        ),
+      );
 
     return jsonNoStore({
       campaign: {

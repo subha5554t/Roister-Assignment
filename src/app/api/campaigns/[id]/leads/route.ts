@@ -3,7 +3,7 @@ import { z } from "zod";
 import { and, count, eq, ilike, or } from "drizzle-orm";
 import { getDb } from "@/server/db/client";
 import { getCampaign } from "@/server/repos/campaigns";
-import { leads } from "@/server/db/schema";
+import { leads, prompts } from "@/server/db/schema";
 import { jsonNoStore, notFoundError, serverError } from "@/lib/http";
 
 export const dynamic = "force-dynamic";
@@ -111,12 +111,43 @@ export async function GET(
 
     const total = Number(totals[0]?.total ?? 0);
 
+    // The prompt versions that produced this list (spec section 8): the
+    // campaign remembers the version each fit stage ran with, and the source
+    // says whether the user generated or edited it.
+    const usedRows = await db
+      .select({
+        kind: prompts.kind,
+        version: prompts.version,
+        source: prompts.source,
+      })
+      .from(prompts)
+      .where(
+        and(
+          eq(prompts.campaignId, id),
+          // The kind and the version have to match together: the company and
+          // the title prompt can sit on the same version number.
+          or(
+            and(
+              eq(prompts.kind, "company"),
+              eq(prompts.version, campaign.companyPromptVersion ?? -1),
+            ),
+            and(eq(prompts.kind, "title"), eq(prompts.version, campaign.titlePromptVersion ?? -1)),
+          ),
+        ),
+      );
+
+    const promptsUsed = {
+      company: usedRows.find((row) => row.kind === "company") ?? null,
+      title: usedRows.find((row) => row.kind === "title") ?? null,
+    };
+
     return jsonNoStore({
       leads: rows,
       page,
       pageSize: PAGE_SIZE,
       total,
       totalPages: Math.max(1, Math.ceil(total / PAGE_SIZE)),
+      promptsUsed,
     });
   } catch (error) {
     return serverError("Failed to load leads", error);

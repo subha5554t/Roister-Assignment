@@ -2,9 +2,10 @@
 
 import { use, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, Download, Loader2 } from "lucide-react";
+import { ArrowLeft, ChevronDown, Download, Loader2 } from "lucide-react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { FitBadge } from "@/components/fit-badge";
 import { StatusBadge } from "@/components/status-badge";
 import { PipelineTicker } from "@/components/pipeline-ticker";
@@ -33,12 +34,22 @@ type LeadRow = {
   dropDetail: string | null;
 };
 
+type PromptUsed = {
+  kind: "company" | "title";
+  version: number;
+  source: "generated" | "edited";
+};
+
 type LeadsResponse = {
   leads: LeadRow[];
   page: number;
   pageSize: number;
   total: number;
   totalPages: number;
+  promptsUsed: {
+    company: PromptUsed | null;
+    title: PromptUsed | null;
+  };
 };
 
 type CampaignMeta = {
@@ -72,6 +83,54 @@ async function fetchCampaignMeta(id: string): Promise<{ campaign: CampaignMeta }
   const response = await fetch(`/api/campaigns/${id}`, { cache: "no-store" });
   if (!response.ok) throw new Error("Could not load the campaign.");
   return (await response.json()) as { campaign: CampaignMeta };
+}
+
+/**
+ * The prompt versions that produced this list (spec section 8).
+ *
+ * The collapsible stays collapsed by default so the table keeps the full
+ * width, and it says which prompt version scored which kind.
+ */
+function PromptsUsed({
+  promptsUsed,
+}: {
+  promptsUsed: { company: PromptUsed | null; title: PromptUsed | null } | undefined;
+}) {
+  if (!promptsUsed) return null;
+
+  const entries = [promptsUsed.company, promptsUsed.title].filter(
+    (entry): entry is PromptUsed => entry !== null,
+  );
+
+  if (entries.length === 0) return null;
+
+  return (
+    <Collapsible className="rounded-lg border bg-card">
+      <CollapsibleTrigger className="flex w-full items-center gap-2 px-4 py-3 text-left text-sm font-medium">
+        Prompts used
+        <span className="text-xs font-normal text-muted-foreground">
+          {entries
+            .map((entry) => `${entry.kind === "company" ? "Company" : "Title"}-fit v${entry.version}`)
+            .join(" · ")}
+        </span>
+        <ChevronDown className="ml-auto size-4 text-muted-foreground" aria-hidden="true" />
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <ul className="space-y-1 border-t px-4 py-3 text-xs text-muted-foreground">
+          {promptsUsed.company ? (
+            <li>
+              Company-fit prompt · v{promptsUsed.company.version} · {promptsUsed.company.source}
+            </li>
+          ) : null}
+          {promptsUsed.title ? (
+            <li>
+              Title-fit prompt · v{promptsUsed.title.version} · {promptsUsed.title.source}
+            </li>
+          ) : null}
+        </ul>
+      </CollapsibleContent>
+    </Collapsible>
+  );
 }
 
 export default function LeadsPage({ params }: { params: Promise<{ id: string }> }) {
@@ -188,6 +247,8 @@ export default function LeadsPage({ params }: { params: Promise<{ id: string }> 
           </select>
         </label>
       </div>
+
+      <PromptsUsed promptsUsed={data?.promptsUsed} />
 
       <div className="overflow-x-auto rounded-lg border bg-card">
         <table className="w-full text-sm">

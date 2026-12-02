@@ -6,12 +6,13 @@ import { z } from "zod";
 import { desc, eq } from "drizzle-orm";
 import { Button } from "@/components/ui/button";
 import { CampaignTabs } from "@/components/campaigns/campaign-tabs";
+import { PromptsPanel } from "@/components/campaigns/prompts-panel";
 import { PipelineTicker } from "@/components/pipeline-ticker";
 import { StatCard } from "@/components/stat-card";
 import { StatusBadge } from "@/components/status-badge";
 import { getDb } from "@/server/db/client";
 import { getCampaign } from "@/server/repos/campaigns";
-import { campaignFiles, prompts } from "@/server/db/schema";
+import { campaignFiles } from "@/server/db/schema";
 import { isRunningStatus } from "@/lib/campaign-status";
 import { formatFileSize } from "@/lib/format";
 
@@ -79,22 +80,6 @@ export default async function CampaignDetailPage({
           .orderBy(desc(campaignFiles.createdAt))
       : [];
 
-  const campaignPrompts =
-    active === "prompts"
-      ? await db
-          .select({
-            id: prompts.id,
-            kind: prompts.kind,
-            version: prompts.version,
-            content: prompts.content,
-            source: prompts.source,
-            createdAt: prompts.createdAt,
-          })
-          .from(prompts)
-          .where(eq(prompts.campaignId, id))
-          .orderBy(desc(prompts.version))
-      : [];
-
   return (
     <div className="space-y-6">
       <PipelineTicker campaignId={campaign.id} active={isRunningStatus(campaign.status)} />
@@ -135,27 +120,7 @@ export default async function CampaignDetailPage({
         )
       ) : null}
 
-      {active === "prompts" ? (
-        campaignPrompts.length === 0 ? (
-          <EmptyPanel
-            title="No prompts yet"
-            description="Company-fit and title-fit prompts are generated from the ICP once the CSV import completes."
-          />
-        ) : (
-          <div className="space-y-4">
-            {campaignPrompts.map((prompt) => (
-              <Panel
-                key={prompt.id}
-                title={`${prompt.kind === "company" ? "Company" : "Title"}-fit prompt · v${prompt.version} · ${prompt.source}`}
-              >
-                <pre className="max-h-80 overflow-auto whitespace-pre-wrap rounded-md bg-muted/40 p-3 text-xs leading-relaxed">
-                  {prompt.content}
-                </pre>
-              </Panel>
-            ))}
-          </div>
-        )
-      ) : null}
+      {active === "prompts" ? <PromptsPanel campaignId={campaign.id} /> : null}
 
       {active === "files" ? (
         files.length === 0 ? (
