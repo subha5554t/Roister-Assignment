@@ -5,13 +5,13 @@ import { z } from "zod";
 import { FitBadge } from "@/components/fit-badge";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
-import { ArrowLeft } from "lucide-react";
 import Link from "next/link";
-import { Table, TableHeader, TableBody } from "@/components/ui/table";
+import { ArrowLeft } from "lucide-react";
+import ProcessingStepper from "@/components/processing-stepper";
+import { sql, eq } from "drizzle-orm";
 
 import { campaigns } from "@/server/db/schema";
 import { leads, companyFitResults, titleFitResults } from "@/server/db/schema";
-import { eq } from "drizzle-orm";
 
 export const dynamic = "force-dynamic";
 
@@ -74,7 +74,7 @@ export default async function LeadsPage({
   const imported = campaign.stats?.imported ?? campaign.totalRows;
   const hasResults = imported > 0;
 
-  // Fetch all leads for this campaign.
+  // Fetch all leads for this campaign with their fit results.
   const leadRows = await db
     .select()
     .from(leads)
@@ -146,27 +146,50 @@ export default async function LeadsPage({
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center gap-2.5">
-        <Button asChild variant="ghost" size="icon-sm" className="-ml-1">
-          <Link href="/campaigns" aria-label="Back to campaigns">
+        <Link href="/campaigns" aria-label="Back to campaigns">
+          <span>
             <ArrowLeft className="size-4" aria-hidden="true" />
-          </Link>
-        </Button>
+          </span>
+        </Link>
         <h1 className="text-2xl font-semibold tracking-tight">{campaign.name}</h1>
         <StatusBadge status={campaign.status} />
       </div>
 
-      <Table>
-        <TableHeader>
-          <tr>
-            <th className="p-3 text-left text-xs font-medium text-muted-foreground">Email</th>
-            <th className="p-3 text-left text-xs font-medium text-muted-foreground">Name</th>
-            <th className="p-3 text-left text-xs font-medium text-muted-foreground">Title</th>
-            <th className="p-3 text-left text-xs font-medium text-muted-foreground">Company</th>
-            <th className="p-3 text-left text-xs font-medium text-muted-foreground">Fit</th>
-          </tr>
-        </TableHeader>
-        <TableBody>{leadElements}</TableBody>
-      </Table>
+      <ProcessingStepper
+        steps={["Import", "Clean", "Company Fit", "Title Fit", "Finalize"]}
+        currentStep={campaign.stage}
+      />
+
+      <div className="overflow-x-auto">
+        <table className="w-full rounded-lg border bg-card">
+          <thead>
+            <tr>
+              <th className="p-3 text-left text-xs font-medium text-muted-foreground">#</th>
+              <th className="p-3 text-left text-xs font-medium text-muted-foreground">Email</th>
+              <th className="p-3 text-left text-xs font-medium text-muted-foreground">Name</th>
+              <th className="p-3 text-left text-xs font-medium text-muted-foreground">Company</th>
+              <th className="p-3 text-left text-xs font-medium text-muted-foreground">Fit</th>
+            </tr>
+          </thead>
+          <tbody>{leadElements}</tbody>
+        </table>
+      </div>
+
+      <div className="mt-4 flex flex-wrap gap-2">
+        <Button asChild variant="ghost" size="sm">
+          <Link href="/campaigns" aria-label="Back to campaigns">
+            <span>
+              <ArrowLeft className="size-4" aria-hidden="true" />
+            </span>
+          </Link>
+        </Button>
+        <Button asChild variant="default" size="sm" onClick={() => window.location.href = `/campaigns/${id}/export-csv`}>
+          Export CSV
+        </Button>
+        <Button asChild variant="link" size="sm" aria-label="Stop campaign">
+          Stop
+        </Button>
+      </div>
     </div>
   );
 }
