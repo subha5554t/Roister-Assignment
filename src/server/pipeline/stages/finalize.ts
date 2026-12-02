@@ -17,6 +17,46 @@ export type FinalizeStageResult = {
   qualified: number;
 };
 
+/** How many lead ids go into one UPDATE. Keeps the statement under the parameter limit. */
+const UPDATE_BATCH_SIZE = 1000;
+
+/**
+ * Write the drop reason for a set of leads.
+ *
+ * The rows are grouped by detail and written in batches. One UPDATE per row
+ * looked harmless on the 337-row sample, but a 30k campaign where most leads
+ * fail the domain check issued 18k single-row statements and took 46 seconds,
+ * which is longer than a tick is allowed to run.
+ */
+async function dropLeads(
+  db: Database,
+  campaignId: string,
+  entries: Array<{ id: number; detail: string }>,
+  reason: "personal_email" | "domain_mismatch",
+): Promise<void> {
+  const byDetail = new Map<string, number[]>();
+  for (const entry of entries) {
+    const ids = byDetail.get(entry.detail);
+    if (ids) ids.push(entry.id);
+    else byDetail.set(entry.detail, [entry.id]);
+  }
+
+  for (const [detail, ids] of byDetail) {
+    for (let offset = 0; offset < ids.length; offset += UPDATE_BATCH_SIZE) {
+      const chunk = ids.slice(offset, offset + UPDATE_BATCH_SIZE);
+      await db
+        .update(leads)
+        .set({
+          status: "dropped",
+          dropReason: reason,
+          dropDetail: detail,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(leads.campaignId, campaignId), inArray(leads.id, chunk)));
+    }
+  }
+}
+
 export async function runFinalizeStage(db: Database, campaignId: string): Promise<FinalizeStageResult> {
   // 1. Drop the leads that failed a fit stage. A company no-fit is recorded on
   //    every lead of that company; a title no-fit only on company-fit leads.
@@ -95,39 +135,15 @@ export async function runFinalizeStage(db: Database, campaignId: string): Promis
     }
   }
 
-  if (personal.length > 0) {
-    for (const entry of personal) {
-      await db
-        .update(leads)
-        .set({
-          status: "dropped",
-          dropReason: "personal_email",
-          dropDetail: entry.detail,
-          updatedAt: new Date(),
-        })
-        .where(and(eq(leads.campaignId, campaignId), eq(leads.id, entry.id)));
-    }
-  }
+  await dropLeads(db, campaignId, personal, "personal_email");
+  await dropLeads(db, campaignId, mismatch, "domain_mismatch");
 
-  if (mismatch.length > 0) {
-    for (const entry of mismatch) {
-      await db
-        .update(leads)
-        .set({
-          status: "dropped",
-          dropReason: "domain_mismatch",
-          dropDetail: entry.detail,
-          updatedAt: new Date(),
-        })
-        .where(and(eq(leads.campaignId, campaignId), eq(leads.id, entry.id)));
-    }
-  }
-
-  if (qualified.length > 0) {
+  for (let offset = 0; offset < qualified.length; offset += UPDATE_BATCH_SIZE) {
+    const chunk = qualified.slice(offset, offset + UPDATE_BATCH_SIZE);
     await db
       .update(leads)
       .set({ status: "qualified", dropReason: null, dropDetail: null, updatedAt: new Date() })
-      .where(and(eq(leads.campaignId, campaignId), inArray(leads.id, qualified)));
+      .where(and(eq(leads.campaignId, campaignId), inArray(leads.id, chunk)));
   }
 
   return {

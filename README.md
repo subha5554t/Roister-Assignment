@@ -1,127 +1,326 @@
 # roister — Lead List Qualification
 
-One-paragraph overview. **Live demo:** https://roister-lead-qualifier.vercel.app · **Repo:** https://github.com/subha5554t/Roister-Assignment
+You have a list of leads and an idea of who you want to sell to. This app takes
+both and hands back the list of people worth talking to.
 
-## What it does
+**Live app:** https://roister-lead-qualifier.vercel.app
+**Code:** https://github.com/subha5554t/Roister-Assignment
 
-Create a campaign → upload leads CSV + ICP PDF → preprocess → auto-generate editable company-fit/title-fit prompts → classify with an LLM → post-fit checks (personal email, domain match, name cleaning) → save → view/export qualified leads.
+The live app runs the real pipeline against Gemini and a Neon Postgres
+database. There is no account to create — open it and start a campaign.
 
-## Tech stack
+---
 
-Next.js 16 (App Router) · TypeScript · Tailwind 4 + shadcn/ui (radix-nova) · Node.js route handlers · PostgreSQL on Neon via Drizzle · OpenAI-compatible chat model API (mock for dev).
+## The flow
 
-## Architecture (short)
+1. **Create a campaign.** Name it, drop in a leads CSV and an ICP PDF. The PDF
+   is read for text on the server; the CSV is parsed in your browser.
+2. **The ICP turns into two prompts.** One decides whether a *company* fits,
+   the other decides whether a *job title* fits. Both are written in plain
+   English and both are editable.
+3. **The pipeline runs.** Rows are cleaned, unique companies and titles are
+   sent to the model in batches, and the surviving leads go through the data
+   checks (personal email, domain match, name cleanup).
+4. **You get a list.** Qualified leads, the reason each row was kept or
+   dropped, and a CSV export.
 
-Modular monolith with hexagonal boundaries; pipeline as a DB-backed, resumable job state machine run in ticks (works on Vercel serverless or as a long-running worker). Only `orchestration/` knows process order; feature modules are pure functions with no circular imports. Big data and history live in Postgres/Storage; graph state is small (IDs, flags, scores). Resume text is untrusted input: data only, never inside a system prompt. All LLM calls return validated Pydantic schemas; no regex on free text for control flow.
+### What's on each screen
 
-## How large datasets are handled
-
-1. **Browser parses CSV in a worker and uploads ≤2.5 MB chunks** (idempotent, 3 parallel uploads) — no giant request bodies that could hit serverless limits.
-2. **Rules run as set-based SQL**; per-lead derived columns (email norm, domain, name tokens) computed once at ingest — no N+1 queries.
-3. **LLM evaluates unique companies/titles only**, batched + concurrent + cached; title fit only for leads that passed company fit. The worker script (`scripts/worker.ts`) benchmarks 30k-row performance: each stage completes within measurable limits, and invariants (imported === afterCleaning === companyFit === titleFit) hold.
-4. **Progress checkpoints live in the DB** → stop/resume and crash recovery from the last completed batch. The tick endpoint uses lease concurrency to prevent overlapping runs.
-5. **Server-side pagination and streamed CSV export** keep memory flat — 50 rows per page, cursor-based export with CSV-injection safety (prefixed `=+-'@` characters escaped with `'`).
-
-Measured performance: 30k-row synthetic dataset — total pipeline timing recorded in `logs/PERF_LOG.md`. Invariants verified: totalRows === imported === afterCleaning === companyFit === titleFit.
-
-## Local setup
-
-Prereqs: Node 22+, Docker Desktop with `roister-postgres` container running, a Neon Postgres project (or use Docker Postgres), LLM key or `LLM_PROVIDER=mock` in `.env`.
-
-1. `cp .env.example .env`
-2. `npm install`
-3. `npm run migrate` (applies 9 tables + enums to DB)
-4. `npm run dev` (opens http://localhost:3000)
-5. Optional: `npm run worker` (P11 performance test: seeds 30k leads, measures pipeline stage timing)
-
-## Environment variables
-
-| Variable | Required? | Default | Description |
-|---|---|---|---|
-| `DATABASE_URL` | ✅ | — | Pooled Postgres connection (Neon, `...-pooler` host) |
-| `DATABASE_URL_UNPOOLED` | ✅ for migrations | — | Direct (unpooled) connection for `drizzle-kit migrate` |
-| `LLM_PROVIDER` | ✅ | `gemini` | `openai-compatible` \| `gemini` \| `mock` |
-| `LLM_API_KEY` | ✅ (unless `mock`) | — | API key for the chosen LLM provider |
-| `LLM_BASE_URL` | optional | — | openai-compatible endpoint base URL |
-| `LLM_MODEL` | ✅ | `gemini-2.5-pro` | Chat model name |
-| `LLM_CONCURRENCY` | ✅ | `6` | Max concurrent LLM requests |
-| `LLM_COMPANY_BATCH_SIZE` | ✅ | `20` | Leads per company-fit batch |
-| `LLM_TITLE_BATCH_SIZE` | ✅ | `40` | Leads per title-fit batch |
-| `LLM_TIMEOUT_MS` | ✅ | `60000` | Per-LLM-request timeout |
-| `APP_URL` | ✅ | `http://localhost:3000` | Base URL for the app |
-| `WORKER_SECRET` | ✅ | `change-me-long-random` | Idempotency key for tick operations |
-| `TICK_BUDGET_MS` | ✅ | `45000` | Max ms per tick before lease expires |
-| `LEASE_TTL_MS` | ✅ | `90000` | Lease expiry timeout |
-| `MAX_CSV_ROWS` | ✅ | `50000` | Max rows per CSV (enforcement) |
-| `MAX_ICP_BYTES` | ✅ | `4194304` | Max ICP PDF size in bytes (4 MB) |
-
-## Pipeline rules
-
-| Stage | Rules |
+| Screen | Contents |
 |---|---|
-| **Import** | BOM/CRLF safe (PapaParse); byte-sized chunks ≤2.5 MB; 3 parallel uploads; idempotent per-row insert (`(campaign_id, row_index)` unique constraint) |
-| **Cleaning** | Blank emails → remove; Malformed emails → remove; Duplicate emails → deduplicate by email norm; deterministic row order |
-| **Company fit** | Relevant given ICP segment (Market Research & Consulting Firms); industry Professional Services; niche Consulting; 51-200 employees, North America/Europe; CTO/Eng Manager/DevOps Lead fit; Marketing Manager no fit |
-| **Title fit** | Relevant given ICP + segment details; generated prompt from ICP classifies fit / no_fit |
-| **Post-fit data checks** | Drop personal emails: gmail.com, googlemail.com, yahoo.com, ymail.com, hotmail.com, outlook.com, live.com, msn.com, icloud.com, me.com, aol.com, protonmail.com, proton.me (exception: company domain == email provider). Email-domain matching: email domain must belong to the company; allow reasonable TLD variations. Name cleaning: remove Dr/Prof/Mr/Mrs/Miss/Sir prefixes (period irrelevant); remove emoji/symbols; if prefix removed and >1 word remains, keep first word only. Company suffixes (Ltd, Pte Ltd, Co Ltd, Inc, LLP, LLC) and extra headlines removed. |
-| **Final list** | Qualifies when company fit = fit AND title fit = fit AND all data checks passed. Save in DB. Users can view final list with prompts used, and download as CSV. |
+| Campaigns | Every campaign with its lead count, status and a menu to stop, resume or delete it |
+| New campaign | The upload form |
+| Campaign → Overview | The funnel: how many rows came in, how many were dropped at each step, how many qualified |
+| Campaign → Prompts | The two prompts, with edit / save / re-run |
+| Campaign → Files | The CSV and the ICP PDF with their sizes and row counts |
+| Campaign → Leads | The results table with filters, search and export |
 
-## Project structure
+---
+
+## Running it locally
+
+You need Node 22 or newer, a Postgres database, and an API key for whichever
+model you want to use. If you would rather not use a real model yet, set
+`LLM_PROVIDER=mock` — the mock classifier is deterministic and costs nothing.
+
+```bash
+cp .env.example .env     # then fill in DATABASE_URL and LLM_API_KEY
+npm install
+npm run migrate          # creates the 9 tables
+npm run dev              # http://localhost:3000
+```
+
+For a local database instead of Neon, Docker works well:
+
+```bash
+docker run -d --name roister-postgres -p 5433:5432 \
+  -e POSTGRES_USER=roister -e POSTGRES_PASSWORD=roister -e POSTGRES_DB=roister_test \
+  postgres:16
+```
+
+Then point `DATABASE_URL` and `DATABASE_URL_UNPOOLED` at
+`postgresql://roister:roister@localhost:5433/roister_test`.
+
+The other scripts:
+
+```bash
+npm run verify           # typecheck + lint + tests + production build
+npm run worker           # 30k-row benchmark (needs a reachable database)
+npm run generate         # write a new migration after changing the schema
+```
+
+---
+
+## How a campaign actually runs
+
+Everything lives in `src/server/pipeline/engine.ts`. The engine runs one
+*stage* per *tick*, and a tick is one HTTP request:
+
+```
+import → clean → company_fit → title_fit → finalize → done
+```
+
+This shape is not an accident. The app is deployed on Vercel, and Vercel
+serverless functions cannot run for longer than a few minutes and cannot
+share memory between requests. So instead of a background worker that owns the
+campaign, the campaign owns itself in Postgres: each tick reads the current
+stage, does one piece of work, writes the new state, and returns. The browser
+polls the tick endpoint every couple of seconds while the campaign is running.
+
+Because the state lives in the database and not in a process, a campaign
+survives a cold start, a deploy, or a crashed request. It picks up at the
+batch it left off at.
+
+**The lease.** Two browser tabs on the same campaign would otherwise fire two
+ticks at the same rows. Before doing any work a tick takes a lease on the
+campaign row, with a 90-second expiry that it renews while it runs. A second
+tick that cannot take the lease simply does nothing. The same lease is what
+`Save & re-run` takes, which is why a re-run returns `409` while a tick is in
+flight instead of quietly fighting it.
+
+**Stop and resume.** Stopping sets a flag; the current tick finishes and then
+the campaign parks in `paused`. Resuming continues from the same stage.
+
+**The stages.**
+
+| Stage | What it does |
+|---|---|
+| Import | The browser parses the CSV and uploads it in chunks of 2.5 MB or less. Each chunk is idempotent, so a retry cannot duplicate rows. The server computes the derived columns (normalised email, domain, name tokens, company key) once, at ingest. |
+| Clean | Pure SQL, no model calls. Blank emails are dropped, malformed emails are dropped, duplicates are removed by normalised email. |
+| Company fit | One model call per *unique company*, batched 20 at a time. The same company with 40 rows in the CSV is judged once. |
+| Title fit | The same idea for *unique titles*, batched 40 at a time, and only for leads that passed company fit. |
+| Finalize | The data checks. Personal-email providers are dropped (unless the company website is that same provider), the email domain is checked against the company website, names and company names are cleaned, and the survivors are marked qualified. |
+
+---
+
+## The prompts
+
+Each campaign has exactly two prompts, and both are generated from the ICP
+document when the campaign starts.
+
+The company-fit prompt asks the model to judge whether a company matches the
+ICP's industry, headcount range, geography and disqualifiers. The title-fit
+prompt asks whether a job title is one of the buyer roles the ICP names. Both
+come with a fixed output contract — the model has to answer with a verdict and
+a reason and nothing else. That contract is appended by the server, so it
+cannot be edited away, and it is shown under the editor so you can see exactly
+what the model is being asked for.
+
+### Versions
+
+Every save creates a new version row instead of changing the old one. This is
+not bookkeeping for its own sake: the fit results are cached per prompt
+version, so a new version invalidates exactly the right results and nothing
+else. The old verdict stays on disk next to the old prompt that produced it.
+
+The campaign also records *which* version it is currently being scored with.
+Editing a prompt does not change what the campaign is scored with, only
+re-running it does. That distinction is what keeps the "Prompts used" panel
+honest.
+
+| Action | What happens |
+|---|---|
+| **Save** | Stores the edit as a new version. The campaign keeps using the version it had. |
+| **Save & re-run** | Stores the edit and re-scores the campaign with it, in one request. Only the edited kind is re-scored; the other kind keeps its verdicts, because its prompt did not change. |
+| **Reset to generated** | Generates both prompts from the ICP again and stores them as new versions. |
+
+The Leads tab has a **Prompts used** panel that names the versions behind the
+current list and lets you read the prompt text itself. The Overview tab shows
+the same thing.
+
+---
+
+## Working at 30,000 rows
+
+`npm run worker` seeds 30,000 synthetic leads and runs the real engine over
+them with the mock provider. Measured on this machine (local Postgres, 30k
+rows, 500 unique companies, 4 unique titles):
+
+```
+Seeded in                 1.04 s
+Ticks                     5
+Pipeline time            14.34 s
+Total time               15.51 s
+Qualified               16380
+Dropped                 13620  (360 personal email, 1500 domain mismatch, 11760 company no fit)
+```
+
+The mock provider is what makes that number meaningful — it isolates the
+database work from the model work. The same pipeline against real Gemini on
+the 337-row sample file took about 10 seconds across 5 ticks.
+
+Four things keep the row count from being a problem:
+
+- The browser parses the CSV in a worker and uploads it in chunks, so no
+  single request is large enough to hit a body limit.
+- Cleaning is set-based SQL. It is one statement over 30,000 rows, not 30,000
+  statements.
+- The model only ever sees *unique* companies and titles. On the 337-row
+  sample, 210 surviving leads collapse to 199 companies and 88 titles, which
+  is 287 model calls instead of 420.
+- The leads table is paginated in SQL and the export streams, so browsing and
+  downloading a 30k-row campaign does not load the table into memory.
+
+One bug worth mentioning, because it only showed up at this scale: the
+finalize stage used to write one `UPDATE` per dropped lead. On a campaign
+where 18,240 leads failed the domain check that was 18,240 round trips and 46
+seconds — longer than a tick is allowed to run. It now groups the drops by
+reason and writes them in batches of 1,000, and the same stage handles 30,000
+candidates in under two seconds.
+
+---
+
+## The stack
+
+| | |
+|---|---|
+| Next.js 16 (App Router) + React 19 | The whole app is a server-rendered Next.js app with route handlers for the API. Server components read the database directly; the interactive tabs are client components on TanStack Query. |
+| TypeScript | Strict mode, no `any` in the domain layer. |
+| Tailwind 4 + shadcn/ui | The components are shadcn primitives in `src/components/ui`, so they are ours to edit rather than a dependency to fight. |
+| Drizzle ORM + Postgres (Neon) | Nine tables. Drizzle gives typed queries and real migrations; Neon gives a pooled URL for runtime and an unpooled one for migrations. |
+| Zod | Every request body and query parameter is validated at the edge of the route handler. Every model response is validated before it reaches the database. |
+| PapaParse | Streaming CSV parsing in the browser, in a worker. |
+| tldts | Registrable-domain extraction, so `mail.example.co.uk` and `example.co.uk` compare correctly. |
+| unpdf | PDF text extraction for the ICP document. |
+
+### Where the code lives
 
 ```
 src/
-  app/          # Next.js App Router: /campaigns, /campaigns/[id]/leads, /campaigns/[id]/overview, /campaigns/new
-  components/   # shadcn/ui: ProcessingStepper, FitBadge, StatusBadge, Leads table, Files tab
-  core/         # pure domain: text, email, providers, domain (tldts), names, company-name, title, csv-columns, lead-fields, preprocess, stats (no DB/Next imports)
-  server/       # DB client, repos, pipeline engine, LLM client, PDF extract, CSV export
-    db/         # schema.ts, client.ts (postgres.js singleton, prepare: false for Neon pooled)
-    repos/      # campaigns.ts, leads.ts, settings.ts (bulkInsertLeads idempotent, batched)
-    pipeline/   # engine.ts (lease/tick/stop/resume), progress.ts (stages/*), tick route
-    llm/        # client.ts (buildLLMClient), openai-compatible.ts, mock.ts, batch.ts, schemas.ts, prompt-templates.ts
-  lib/          # env.ts (zod-validated), utils
-  pdf/extract.ts # unpdf text extraction (≥ 200 chars)
-  scripts/      # worker.ts (P11: 30k perf test), migrate.ts
-logs/           # BUILD_LOG.md, TEST_LOG.md, PERF_LOG.md (append-only, UTC+IST)
-tests/          # local-only vitest tests (16 files, 287 tests)
-.gitignore      # git-ignored: AGENTS.md opencode.json .opencode docs/ context/ logs/ samples/ tests/ e2e/ *.test.* *.spec.* vitest.config.* playwright.config.* .env*
-.env            # LOCAL ONLY (never commit; user supplies)
+  core/       pure domain logic, no database and no Next.js imports
+              email, domain, name and company-name cleaning, preprocessing,
+              stats invariants, the prompt output contract
+  server/
+    db/       schema and the Postgres client
+    repos/    typed queries per table
+    pipeline/ the engine, the lease, and one file per stage
+    llm/      provider clients, retry, batching, prompt templates
+  app/        routes, API handlers and the pages
+  components/ the UI
+scripts/      the 30k benchmark
+tests/        the vitest suite
 ```
 
-## Commit history
+The rule that keeps this from turning into spaghetti: `src/core` never imports
+anything from `src/server`, and the stage files never import each other. Only
+the engine knows the order of the stages.
 
-All 13 phases P0–P13 completed with meaningful conventional commits:
+---
 
-- `chore: bootstrap Next.js app with tooling, env validation and git hygiene` (P0)
-- `chore: add Drizzle config, 9 tables + enums, migrations, repo helpers` (P1)
-- `feat(core): add deterministic cleaning and qualification rules` (P2)
-- `feat(ui): add app shell, campaign list dashboard and campaign CRUD API` (P3)
-- `feat(import): add campaign creation with ICP PDF extraction and resumable chunked CSV import` (P4)
-- `feat(llm): add LLM client, prompt generation and structured output` (P5)
-- `feat(tick): add job engine + tick endpoint with lease concurrency` (P6)
-- `feat(company fit & title fit): add company_fit and title_fit stages with fit badges` (P7)
-- `feat(post-fit checks & finalize): add CSV export with fit verdicts, post-fit data checks` (P8)
-- `feat(ui): add processing view & overview page with processing stepper and summary stats` (P9)
-- `feat(leads): add server-paginated results table, streamed CSV export, files tab and prompt re-run` (P10)
-- `ch(perf): add worker.ts for 30k-row performance testing` (P11)
-- `ch(deploy): production deploy verification, migrations against Neon, verify green` (P12)
-- `docs: add README with setup, architecture and large-dataset handling` (P13)
+## Environment variables
 
-## Trade-offs / Future work
+| Variable | Required | Default | What it does |
+|---|---|---|---|
+| `DATABASE_URL` | yes | — | Pooled Postgres connection (Neon's `-pooler` host) |
+| `DATABASE_URL_UNPOOLED` | for migrations | — | Direct connection, used by `drizzle-kit migrate` |
+| `LLM_PROVIDER` | yes | `gemini` | `gemini`, `openai-compatible` or `mock` |
+| `LLM_API_KEY` | unless `mock` | — | Key for the chosen provider |
+| `LLM_BASE_URL` | for `openai-compatible` | — | Endpoint base URL |
+| `LLM_MODEL` | yes | `gemini-3.8-flash` | Primary model |
+| `LLM_MODEL_FALLBACKS` | no | — | Comma-separated models to try when the primary is out of quota or retired |
+| `LLM_CONCURRENCY` | no | `6` | How many model requests run at once |
+| `LLM_COMPANY_BATCH_SIZE` | no | `20` | Companies per batch |
+| `LLM_TITLE_BATCH_SIZE` | no | `40` | Titles per batch |
+| `LLM_TIMEOUT_MS` | no | `60000` | Per-request timeout |
+| `APP_URL` | yes | `http://localhost:3000` | The app's own base URL |
+| `WORKER_SECRET` | yes | — | Idempotency key for tick calls |
+| `TICK_BUDGET_MS` | no | `45000` | How long one tick may run |
+| `LEASE_TTL_MS` | no | `90000` | Lease lifetime, renewed at a third of it |
+| `MAX_CSV_ROWS` | no | `50000` | Hard cap on rows per CSV |
+| `MAX_ICP_BYTES` | no | `4194304` | Hard cap on the ICP PDF (4 MB) |
 
-- No auth / no role-based access (internal tool only)
-- Provider rate limits handled by concurrency cap + batching + mock in tests
-- Domain matching is strict per spec; extra TLD variations may need tuning
-- Stop/resume/recovery built into tick lease system (P6/P8)
-- Real LLM smoke test needed before production deployment (currently `LLM_PROVIDER=mock`)
-- Vercel serverless cold starts may add ~2-3s latency on first tick after idle
-- 4.5 MB CSV upload cap respected via chunked upload; larger files split into ≤2.5 MB chunks
+The batch size and concurrency can also be changed from the Settings page,
+which stores them in the database so they survive a restart.
 
-## Large dataset handling summary
+---
 
-- CSV imported in ≤2.5 MB chunks (3 parallel uploads), BOM/CRLF safe
-- Per-lead derived columns computed once at ingest via set-based SQL
-- LLM evaluates only unique companies/titles (batch + cache), title fit only for company-fit leads
-- Progress checkpoints in DB enable stop/resume and crash recovery
-- Server-side pagination (50 rows/page) + streamed CSV export keep memory flat
-- 30k-row benchmark: each pipeline stage completes within measurable limits; invariants verified (imported === afterCleaning === companyFit === titleFit)
-- Serverless-friendly: no request bodies > 5 MB, no N+1 queries, all DB operations batched
+## Tests
+
+`npm run verify` runs the whole gate: TypeScript, ESLint, the vitest suite
+(383 tests across 22 files) and a production build. It has to be green before
+anything gets committed.
+
+The suite is local-only and git-ignored — it is not part of the published
+repository. It covers the cleaning rules against the spec tables, the prompt
+versioning and the re-run path, the API contracts, and the stats invariants
+that have to hold after every stage.
+
+The invariants are worth spelling out, because they are what makes a number on
+the Overview tab trustworthy:
+
+```
+imported = blank + malformed + duplicate + after_cleaning
+after_cleaning = company_fit + company_no_fit + company_errors
+company_fit = title_fit + title_no_fit + title_errors
+title_fit = personal_email + domain_mismatch + qualified
+companies_scored <= unique_companies
+```
+
+They are asserted after every stage and logged, so a mismatch fails loudly
+rather than producing a plausible-looking wrong number.
+
+---
+
+## Deploying
+
+The app is on Vercel, connected to the GitHub repository, so a push to `main`
+deploys it. The database is Neon Postgres with three branches: `main` for
+production, `dev` and `test` for everything else.
+
+Deploying it yourself:
+
+1. Create a Neon project and run `DATABASE_URL_UNPOOLED=<unpooled-url> npm run migrate`.
+2. Create a Vercel project from this repository.
+3. Set the environment variables from the table above for both Production and
+   Preview.
+4. Deploy. The tick and import routes set `maxDuration = 60`, which is the
+   limit of the current Vercel plan.
+
+Two things to know if you point this at a different model: the Gemini free
+tier allows 20 requests per day *per model*, and a 30k-row campaign needs
+roughly 100–200 requests. The engine survives that — it is resumable, and
+results are cached per prompt version, so it picks up where it left off — but
+one day's free quota will not finish a 30k run. Use a paid key or the mock
+provider for the full scale.
+
+---
+
+## Things I would change
+
+- **No authentication.** Anyone with the URL can start a campaign and spend
+  model credits. It was left out because the brief describes an internal tool,
+  but it is the first thing to add before this is exposed more widely.
+- **The domain check is strict.** If a CSV row has no company website, the
+  match cannot be proven and the row is dropped as a domain mismatch. A
+  `gmail.com` address only counts as a personal address when the company
+  website is something else — if the company's own site is `gmail.com`, the
+  row is kept. Both rules are what the spec asks for, and both surprise people,
+  so the reason is shown next to every dropped row.
+- **The mock provider is a hash.** It is perfect for tests and for measuring
+  the database work, but it never gets better and it does not read the prompt.
+- **Cold starts.** The first tick after a period of inactivity pays the
+  serverless cold start, a couple of seconds. The lease covers the gap.
+- **One model call per unique unit.** A campaign where every lead is a
+  different company costs one call per lead. Batching is per company and per
+  title because that is what the prompts ask for; batching across companies
+  with a shared context would be the next optimisation.

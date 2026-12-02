@@ -55,7 +55,9 @@ async function main(): Promise<void> {
   console.log(`Campaign ${campaign.id}`);
 
   // 2. Seed the leads. Every row gets its own email so the duplicate pass has
-  //    nothing to remove; a handful of rows are malformed on purpose.
+  //    nothing to remove. A tenth of the rows carry a company website that does
+  //    not match the email domain and every fiftieth row uses a personal
+  //    provider, so the benchmark exercises the drop paths as well.
   const seedStart = Date.now();
   console.log("Seeding leads...");
   for (let offset = 0; offset < ROWS; offset += SEED_BATCH) {
@@ -70,7 +72,10 @@ async function main(): Promise<void> {
         ${campaign.id}::uuid,
         gs.n,
         jsonb_build_object(
-          'email', 'lead' || gs.n || '@company' || (gs.n % 500) || '.com',
+          'email', CASE
+            WHEN gs.n % 50 = 0 THEN 'lead' || gs.n || '@gmail.com'
+            ELSE 'lead' || gs.n || '@company' || (gs.n % 500) || '.com'
+          END,
           'title', CASE gs.n % 4
             WHEN 0 THEN 'Director of Sales'
             WHEN 1 THEN 'Chief Marketing Officer'
@@ -78,19 +83,44 @@ async function main(): Promise<void> {
             ELSE 'VP of Strategy'
           END,
           'companyName', 'Company ' || (gs.n % 500),
+          'companyWebsite', CASE
+            WHEN gs.n % 10 = 0 THEN 'https://other-site' || (gs.n % 500) || '.com'
+            ELSE 'https://company' || (gs.n % 500) || '.com'
+          END,
           'companyIndustry', 'business consulting and services',
           'companyDescription', 'Market research and consulting firm.',
           'companySize', '51-200',
           'companyEmployeeCount', '120',
           'companyCountry', 'United States'
         ),
-        'lead' || gs.n || '@company' || (gs.n % 500) || '.com',
-        lower('lead' || gs.n || '@company' || (gs.n % 500) || '.com'),
-        'company' || (gs.n % 500) || '.com',
-        'Lead', 'One', 'Director of Sales', 'director of sales',
+        CASE
+          WHEN gs.n % 50 = 0 THEN 'lead' || gs.n || '@gmail.com'
+          ELSE 'lead' || gs.n || '@company' || (gs.n % 500) || '.com'
+        END,
+        lower(CASE
+          WHEN gs.n % 50 = 0 THEN 'lead' || gs.n || '@gmail.com'
+          ELSE 'lead' || gs.n || '@company' || (gs.n % 500) || '.com'
+        END),
+        CASE
+          WHEN gs.n % 50 = 0 THEN 'gmail.com'
+          ELSE 'company' || (gs.n % 500) || '.com'
+        END,
+        'Lead', 'One',
+        CASE gs.n % 4
+          WHEN 0 THEN 'Director of Sales'
+          WHEN 1 THEN 'Chief Marketing Officer'
+          WHEN 2 THEN 'Engineering Manager'
+          ELSE 'VP of Strategy'
+        END,
+        CASE gs.n % 4
+          WHEN 0 THEN 'director of sales'
+          WHEN 1 THEN 'chief marketing officer'
+          WHEN 2 THEN 'engineering manager'
+          ELSE 'vp of strategy'
+        END,
         'Company ' || (gs.n % 500), 'company-' || (gs.n % 500),
         'company' || (gs.n % 500) || '.com', 'active'
-      FROM generate_series(${offset}, ${offset + size - 1}) AS gs(n)
+      FROM generate_series(${offset}::int, ${offset + size - 1}::int) AS gs(n)
     `);
   }
   console.log(`Seeded in ${elapsed(seedStart)}`);
