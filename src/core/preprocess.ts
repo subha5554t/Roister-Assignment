@@ -52,7 +52,9 @@ export type PreprocessResult = {
 export function preprocessRows(
   rows: readonly CsvRow[],
   mapping: HeaderMapping,
+  options: { startRow?: number } = {},
 ): PreprocessResult {
+  const startRow = options.startRow ?? 0;
   const seenEmails = new Set<string>();
   const leads: PreprocessedLead[] = [];
 
@@ -62,6 +64,7 @@ export function preprocessRows(
 
   for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
     const raw = rows[rowIndex] ?? {};
+    const absoluteRowIndex = startRow + rowIndex;
     const fields = extractLeadFields(raw, mapping);
     const emailRaw = fields.emailRaw;
     const emailNorm = normalizeEmail(emailRaw);
@@ -100,12 +103,12 @@ export function preprocessRows(
       companyNameClean,
       companyDomainLabel: companyLabel,
       accountId: fields.accountIdRaw,
-      rowIndex,
+      rowIndex: absoluteRowIndex,
     });
     const titleKey = normalizeTitleKey(fields.titleRaw);
 
     leads.push({
-      rowIndex,
+      rowIndex: absoluteRowIndex,
       raw,
       emailRaw,
       emailNorm,
