@@ -10,7 +10,7 @@ import {
 } from "@/server/db/schema";
 import type * as schema from "@/server/db/schema";
 
-type Database = PostgresJsDatabase<typeof schema>;
+export type Database = PostgresJsDatabase<typeof schema>;
 
 export type CampaignSummary = {
   id: string;

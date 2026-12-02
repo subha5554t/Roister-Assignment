@@ -14,7 +14,7 @@ export async function GET(
   { params }: RouteContext,
 ): Promise<NextResponse> {
   const { id } = await params;
-  if (!idSchema.safeParse(id).success) return NextResponse.json({ error: "Invalid campaign ID" }, { status: 400 });
+  if (!z.uuid().safeParse(id).success) return NextResponse.json({ error: "Invalid campaign ID" }, { status: 400 });
 
   try {
     const db = getDb();
@@ -30,7 +30,7 @@ export async function GET(
       return NextResponse.json({ success: false, details: "Another tick is running or campaign not found." });
     }
 
-    // Basic status check tick - just return current state.
+    // Return current state for the tick.
     return NextResponse.json({ success: true, id: campaign.id, status: campaign.status, stage: campaign.stage });
   } catch (error) {
     return NextResponse.json({ error: "Tick failed", details: (error as Error).message }, { status: 500 });
